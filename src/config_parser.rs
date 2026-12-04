@@ -17,6 +17,7 @@ pub struct PluginDescription {
     command: String,
     description: String,
     accepts_recovered_registry: bool,
+    accepts_sqlite_wal: bool,
 }
 
 impl PluginDescription {
@@ -29,6 +30,7 @@ impl PluginDescription {
             command,
             description,
             accepts_recovered_registry: false,
+            accepts_sqlite_wal: false,
         }
     }
 }
@@ -36,10 +38,16 @@ impl PluginDescription {
 #[pymethods]
 impl PluginDescription {
     #[new]
-    #[pyo3(signature = (command, description, *, accepts_recovered_registry=false))]
-    fn py_new(command: String, description: String, accepts_recovered_registry: bool) -> Self {
+    #[pyo3(signature = (command, description, *, accepts_recovered_registry=false, accepts_sqlite_wal=false))]
+    fn py_new(
+        command: String,
+        description: String,
+        accepts_recovered_registry: bool,
+        accepts_sqlite_wal: bool,
+    ) -> Self {
         Self {
             accepts_recovered_registry,
+            accepts_sqlite_wal,
             ..Self::new(command, description)
         }
     }
@@ -288,6 +296,7 @@ mod tests {
         assert_eq!(description.get_command(), "collect_evtx");
         assert_eq!(description.get_description(), "Collects Windows event logs");
         assert!(!description.accepts_recovered_registry);
+        assert!(!description.accepts_sqlite_wal);
     }
 
     #[test]
@@ -296,10 +305,25 @@ mod tests {
             "third_party".into(),
             "Inspects registry values".into(),
             true,
+            false,
         );
 
         assert!(description.accepts_recovered_registry);
+        assert!(!description.accepts_sqlite_wal);
         assert_eq!(description.get_command(), "third_party");
+    }
+
+    #[test]
+    fn plugin_description_can_opt_in_to_sqlite_wal_independently() {
+        let description = PluginDescription::py_new(
+            "third_party".into(),
+            "Reads SQLite databases".into(),
+            false,
+            true,
+        );
+
+        assert!(description.accepts_sqlite_wal);
+        assert!(!description.accepts_recovered_registry);
     }
 
     #[test]
