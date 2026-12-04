@@ -985,7 +985,12 @@ class PluginDescription:
     This class is used to provide metadata about a plugin's purpose and usage, particularly for CLI tools.
     """
     def __init__(
-        self, command: str, description: str, *, accepts_recovered_registry: bool = False
+        self,
+        command: str,
+        description: str,
+        *,
+        accepts_recovered_registry: bool = False,
+        ese_log_base: str | None = None,
     ) -> None:
         """Initialize a PluginDescription instance.
 
@@ -993,11 +998,15 @@ class PluginDescription:
             command: The command name used to invoke the plugin (e.g., 'parse-json').
             description: A human-readable description of the plugin's functionality.
             accepts_recovered_registry: Whether the plugin can receive a recovered hive path.
+            ese_log_base: The ESE transaction log prefix for automatic recovery, if supported.
         """
         ...
 
     @property
     def accepts_recovered_registry(self) -> bool: ...
+
+    @property
+    def ese_log_base(self) -> str | None: ...
 
     def get_command(self) -> str:
         """Return the command name associated with this plugin."""
