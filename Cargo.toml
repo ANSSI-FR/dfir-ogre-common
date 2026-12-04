@@ -1,6 +1,6 @@
 [package]
 name = "dfir-ogre-common"
-version = "2.0.0-beta2"
+version = "2.0.0-beta3"
 edition = "2024"
 description = "This project is part of the [DFIR-OGRE](https://github.com/ANSSI-FR/dfir-ogre) suite and provides a low level Rust runtime to run DFIR-OGRE plugins."
 homepage = "https://github.com/ANSSI-FR/dfir-ogre-common"
@@ -37,7 +37,7 @@ encoding_rs_io = { version = "0.1.8" }
 
 # parsing library
 ntfs-core = "0.10.0"
-dfir-nt-hive = {  git = "https://github.com/ANSSI-FR/dfir-nt-hive.git" }
+dfir-nt-hive = {  git = "https://github.com/ANSSI-FR/dfir-nt-hive.git", rev = "c1a8d7faaa39b95957e33d7ec44e8e11dce95c4d" }
 csv = { version = "1.4.0" }
 evtx = { version = "0.12.3" }
 hex = "0.4.3"
