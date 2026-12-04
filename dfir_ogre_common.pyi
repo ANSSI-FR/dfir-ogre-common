@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 COMPRESSION_LEVEL: str
 
@@ -984,14 +984,20 @@ class PluginDescription:
     """
     This class is used to provide metadata about a plugin's purpose and usage, particularly for CLI tools.
     """
-    def __init__(self, command: str, description: str):
+    def __init__(
+        self, command: str, description: str, *, accepts_recovered_registry: bool = False
+    ) -> None:
         """Initialize a PluginDescription instance.
 
         Args:
             command: The command name used to invoke the plugin (e.g., 'parse-json').
             description: A human-readable description of the plugin's functionality.
+            accepts_recovered_registry: Whether the plugin can receive a recovered hive path.
         """
         ...
+
+    @property
+    def accepts_recovered_registry(self) -> bool: ...
 
     def get_command(self) -> str:
         """Return the command name associated with this plugin."""
@@ -1000,6 +1006,20 @@ class PluginDescription:
     def get_description(self) -> str:
         """Return the human-readable description of the plugin."""
         ...
+
+REGISTRY_REPLAY_MAX_HIVE_BYTES: int
+REGISTRY_REPLAY_MAX_LOG_BYTES: int
+REGISTRY_REPLAY_MAX_INPUT_BYTES: int
+
+def probe_registry_hive(header: bytes, file_size: int) -> str:
+    """Return a JSON diagnostic from a primary hive header and physical size."""
+    ...
+
+def recover_registry_hive(
+    primary: bytes, logs: Sequence[tuple[str, bytes]]
+) -> tuple[bytes | None, str]:
+    """Replay the supplied log slots and return recovered bytes and a JSON diagnostic."""
+    ...
 
 class PyParser:
     """Wraps Python objects for integration with Rust code via pyo3.

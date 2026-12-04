@@ -16,6 +16,7 @@ mod output_writer;
 mod parser;
 mod record;
 mod registry_api;
+mod registry_replay;
 mod serialise;
 mod seven_zip_unpack;
 #[cfg(test)]

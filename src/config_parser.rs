@@ -16,11 +16,10 @@ use log::error;
 pub struct PluginDescription {
     command: String,
     description: String,
+    accepts_recovered_registry: bool,
 }
 
-#[pymethods]
 impl PluginDescription {
-    #[new]
     /// Creates a new `PluginDescription`.
     ///
     /// * `command` – the CLI command the plugin implements.
@@ -29,6 +28,19 @@ impl PluginDescription {
         Self {
             command,
             description,
+            accepts_recovered_registry: false,
+        }
+    }
+}
+
+#[pymethods]
+impl PluginDescription {
+    #[new]
+    #[pyo3(signature = (command, description, *, accepts_recovered_registry=false))]
+    fn py_new(command: String, description: String, accepts_recovered_registry: bool) -> Self {
+        Self {
+            accepts_recovered_registry,
+            ..Self::new(command, description)
         }
     }
 
@@ -275,6 +287,19 @@ mod tests {
 
         assert_eq!(description.get_command(), "collect_evtx");
         assert_eq!(description.get_description(), "Collects Windows event logs");
+        assert!(!description.accepts_recovered_registry);
+    }
+
+    #[test]
+    fn plugin_description_can_opt_in_to_recovered_registry() {
+        let description = PluginDescription::py_new(
+            "third_party".into(),
+            "Inspects registry values".into(),
+            true,
+        );
+
+        assert!(description.accepts_recovered_registry);
+        assert_eq!(description.get_command(), "third_party");
     }
 
     #[test]

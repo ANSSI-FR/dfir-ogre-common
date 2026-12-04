@@ -1,5 +1,7 @@
 use pyo3::prelude::*;
 
+use dfir_nt_hive::ReplayLimits;
+
 use crate::{
     FileReport, Metadata, MultiInputField, Record, RunReport, Value,
     config_parser::{OutputConfiguration, PluginDescription, RunConfiguration},
@@ -20,6 +22,7 @@ use crate::{
         xml::parse_xml,
     },
     registry_api::{RegKey, RegValue, Registry},
+    registry_replay::{probe_registry_hive, recover_registry_hive},
     seven_zip_unpack::{FilesToExtract, extract_7z_file, extract_7z_files},
     timeline::{TimeLineBuilder, TimeLineType, TimelineDisplayOptions},
     windows_utils::{SecurityDescriptor, SecurityDescriptorAce, security_descriptor_from_bytes},
@@ -136,6 +139,8 @@ pub fn dfir_ogre_common(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse_regexp, m)?)?;
     m.add_function(wrap_pyfunction!(parse_sqlite, m)?)?;
     m.add_function(wrap_pyfunction!(parse_xml, m)?)?;
+    m.add_function(wrap_pyfunction!(probe_registry_hive, m)?)?;
+    m.add_function(wrap_pyfunction!(recover_registry_hive, m)?)?;
     m.add_function(wrap_pyfunction!(security_descriptor_from_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(win_frn_hex_parser, m)?)?;
     m.add_function(wrap_pyfunction!(win_frn_int_parser, m)?)?;
@@ -143,5 +148,9 @@ pub fn dfir_ogre_common(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(win_signed_hash_parser, m)?)?;
 
     m.add("COMPRESSION_LEVEL", COMPRESSION_LEVEL)?;
+    let limits = ReplayLimits::default();
+    m.add("REGISTRY_REPLAY_MAX_HIVE_BYTES", limits.max_hive_bytes)?;
+    m.add("REGISTRY_REPLAY_MAX_LOG_BYTES", limits.max_log_bytes)?;
+    m.add("REGISTRY_REPLAY_MAX_INPUT_BYTES", limits.max_input_bytes)?;
     Ok(())
 }
