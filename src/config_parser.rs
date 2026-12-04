@@ -17,7 +17,6 @@ pub struct PluginDescription {
     command: String,
     description: String,
     accepts_recovered_registry: bool,
-    ese_log_base: Option<String>,
 }
 
 impl PluginDescription {
@@ -30,7 +29,6 @@ impl PluginDescription {
             command,
             description,
             accepts_recovered_registry: false,
-            ese_log_base: None,
         }
     }
 }
@@ -38,16 +36,10 @@ impl PluginDescription {
 #[pymethods]
 impl PluginDescription {
     #[new]
-    #[pyo3(signature = (command, description, *, accepts_recovered_registry=false, ese_log_base=None))]
-    fn py_new(
-        command: String,
-        description: String,
-        accepts_recovered_registry: bool,
-        ese_log_base: Option<String>,
-    ) -> Self {
+    #[pyo3(signature = (command, description, *, accepts_recovered_registry=false))]
+    fn py_new(command: String, description: String, accepts_recovered_registry: bool) -> Self {
         Self {
             accepts_recovered_registry,
-            ese_log_base,
             ..Self::new(command, description)
         }
     }
@@ -296,7 +288,6 @@ mod tests {
         assert_eq!(description.get_command(), "collect_evtx");
         assert_eq!(description.get_description(), "Collects Windows event logs");
         assert!(!description.accepts_recovered_registry);
-        assert_eq!(description.ese_log_base, None);
     }
 
     #[test]
@@ -305,7 +296,6 @@ mod tests {
             "third_party".into(),
             "Inspects registry values".into(),
             true,
-            None,
         );
 
         assert!(description.accepts_recovered_registry);
