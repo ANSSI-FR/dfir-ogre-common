@@ -9,6 +9,7 @@ use crate::{
     date_util::{DateInputCodec, DateOutputCodec},
     field::{ArrayField, Field, FieldName, MultiParser, Parser, ParserExtension, PyParser},
     field_mapping::{FieldMapping, FieldParser, FieldParserTree},
+    getthis::resolve_getthis_sample,
     output::{COMPRESSION_LEVEL, Output, OutputReport},
     parse_csv, parse_hive_keys, parse_regexp, parse_sqlite,
     parser::{
@@ -58,6 +59,8 @@ impl OgreBatchedPlugin {
 #[pyclass(get_all, set_all, from_py_object)]
 pub struct BatchEntry {
     file: String,
+    /// Original GetThis index volume, when available.
+    volume_id: Option<String>,
     run_config: RunConfiguration,
     metadata: Metadata,
 }
@@ -67,6 +70,7 @@ impl BatchEntry {
     pub fn new(file: String, run_config: RunConfiguration, metadata: Metadata) -> Self {
         Self {
             file,
+            volume_id: None,
             run_config,
             metadata,
         }
@@ -141,6 +145,7 @@ pub fn dfir_ogre_common(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse_xml, m)?)?;
     m.add_function(wrap_pyfunction!(probe_registry_hive, m)?)?;
     m.add_function(wrap_pyfunction!(recover_registry_hive, m)?)?;
+    m.add_function(wrap_pyfunction!(resolve_getthis_sample, m)?)?;
     m.add_function(wrap_pyfunction!(security_descriptor_from_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(win_frn_hex_parser, m)?)?;
     m.add_function(wrap_pyfunction!(win_frn_int_parser, m)?)?;

@@ -14,9 +14,14 @@ class ArrayField:
         """
         ...
 
+def resolve_getthis_sample(member_name: str, volume: str | None, snapshot: str | None) -> tuple[str | None, str, str]:
+    """Return encoded basename, volume and snapshot. Conflicting evidence raises ValueError."""
+    ...
+
 class BatchEntry:
     """a batch entry used by the OgreBatchPlugin"""
     file: str
+    volume_id: str | None
     run_config: RunConfiguration
     metadata: Metadata
 
