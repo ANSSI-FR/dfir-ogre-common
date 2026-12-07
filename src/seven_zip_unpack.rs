@@ -5,7 +5,7 @@ use std::{
 };
 
 use pyo3::prelude::*;
-use sevenz_rust2::{Archive, BlockDecoder, Password};
+use sevenz_rust2::{Archive, ArchiveReader, BlockDecoder, Password};
 
 use crate::Error;
 
@@ -71,16 +71,15 @@ pub fn extract_7z_files(
     if files.0.is_empty() {
         return Ok(());
     }
-    let mut file = File::open(archive_path)?;
+    let file = File::open(archive_path)?;
 
     let password = match password {
         Some(pw) => Password::new(&pw),
         None => Password::empty(),
     };
 
-    let archive = Archive::read(&mut file, &password)?;
-
-    let block_count = archive.blocks.len();
+    let mut archive = ArchiveReader::new(file, password)?;
+    archive.set_thread_count(1);
     let output_folder = PathBuf::from(output_folder);
     let mut destinations = HashMap::with_capacity(files.0.len());
     for (entry_name, output_name) in &files.0 {
@@ -90,24 +89,14 @@ pub fn extract_7z_files(
         );
     }
 
-    for block_index in 0..block_count {
-        let decoder = BlockDecoder::new(1, block_index, &archive, &password, &mut file);
-        decoder.for_each_entries(&mut |entry, reader| {
-            let entry_name = entry.name();
-
-            // If the entry is requested, extract it to the destination path.
-            // Otherwise, simply consume the data to keep the stream in sync.
-            match destinations.get(entry_name) {
-                Some(dest) => {
-                    sevenz_rust2::default_entry_extract_fn(entry, reader, dest)?;
-                }
-                None => {
-                    std::io::copy(reader, &mut std::io::sink())?;
-                }
-            };
-            Ok(true)
-        })?;
-    }
+    archive.for_each_entries(|entry, reader| {
+        if let Some(dest) = destinations.get(entry.name()) {
+            sevenz_rust2::default_entry_extract_fn(entry, reader, dest)?;
+        } else {
+            std::io::copy(reader, &mut std::io::sink())?;
+        }
+        Ok(true)
+    })?;
 
     Ok(())
 }
@@ -170,6 +159,30 @@ mod tests {
     use super::*;
     use std::{fs, path::Path};
     pub const TMP_FOLDER: &str = ".tmp";
+
+    #[test]
+    fn extract_files_keeps_renamed_empty_member() {
+        let out_dir = Path::new(TMP_FOLDER).join("7z/empty_member");
+        fs::create_dir_all(&out_dir).unwrap();
+        let archive = out_dir.join("sample.7z");
+        let mut writer = sevenz_rust2::ArchiveWriter::create(&archive).unwrap();
+        writer
+            .push_archive_entry(sevenz_rust2::ArchiveEntry::new_file("empty"), None::<&[u8]>)
+            .unwrap();
+        writer.finish().unwrap();
+
+        let mut files = FilesToExtract::default();
+        files.add("empty".to_owned(), "renamed".to_owned());
+        fs::write(out_dir.join("renamed"), b"previous contents").unwrap();
+        extract_7z_files(
+            archive.to_str().unwrap(),
+            &files,
+            out_dir.to_str().unwrap(),
+            None,
+        )
+        .unwrap();
+        assert!(fs::read(out_dir.join("renamed")).unwrap().is_empty());
+    }
 
     #[test]
     fn safe_output_path_rejects_escape_attempts() {
