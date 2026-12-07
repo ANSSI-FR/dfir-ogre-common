@@ -61,6 +61,13 @@ pub struct BatchEntry {
     file: String,
     /// Original GetThis index volume, when available.
     volume_id: Option<String>,
+    /// GetThis index identity for a folder collection.
+    capture_id: Option<String>,
+    /// Verified SYSTEM hive path and original evidence name, when prepared.
+    system_hive: Option<String>,
+    system_hive_source: Option<String>,
+    /// Whether Ogre supplied the authoritative SYSTEM selection.
+    system_hive_prepared: bool,
     run_config: RunConfiguration,
     metadata: Metadata,
 }
@@ -71,6 +78,10 @@ impl BatchEntry {
         Self {
             file,
             volume_id: None,
+            capture_id: None,
+            system_hive: None,
+            system_hive_source: None,
+            system_hive_prepared: false,
             run_config,
             metadata,
         }

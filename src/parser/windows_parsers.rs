@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 use log::error;
+use ntfs_core::FileReference;
 use pyo3::pyfunction;
 
 use crate::{
@@ -17,7 +18,7 @@ pub fn win_frn_hex_parser(prefix: &str) -> ParserExtension {
 }
 
 /// Windows specific field parser
-/// Dispatch the content of the frn hex field on the 'sequence' and 'record' fields.
+/// Split a decimal file reference into its sequence and record numbers.
 #[pyfunction]
 pub fn win_frn_int_parser(prefix: &str) -> ParserExtension {
     ParserExtension(Arc::new(FRNIntParser::new(prefix)))
@@ -33,6 +34,20 @@ impl FRNHexParser {
         let record = FieldName::new(format!("{prefix}record_number"), false, None, None, None);
         Self { sequence, record }
     }
+
+    fn split(&self, reference: u64) -> Vec<(String, Value)> {
+        let reference = FileReference::from_u64(reference);
+        vec![
+            (
+                self.sequence.output_name().to_owned(),
+                Value::Int(i64::from(reference.sequence)),
+            ),
+            (
+                self.record.output_name().to_owned(),
+                Value::Int(reference.record_number as i64),
+            ),
+        ]
+    }
 }
 
 impl ParserExtensionTrait for FRNHexParser {
@@ -40,18 +55,13 @@ impl ParserExtensionTrait for FRNHexParser {
         "FRNHexParser".to_string()
     }
     fn parse(&self, input: &str, _: &str) -> Option<Vec<(String, Value)>> {
-        if input.len() <= 7 {
+        let digits = input
+            .strip_prefix("0x")
+            .or_else(|| input.strip_prefix("0X"))?;
+        if digits.len() > 16 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return None;
         }
-
-        let seq = i64::from_str_radix(&input[2..6], 16).unwrap_or(0);
-        let rec = i64::from_str_radix(&input[6..], 16).unwrap_or(0);
-
-        let record = vec![
-            (self.sequence.output_name().to_string(), Value::Int(seq)),
-            (self.record.output_name().to_string(), Value::Int(rec)),
-        ];
-        Some(record)
+        Some(self.split(u64::from_str_radix(digits, 16).ok()?))
     }
 
     fn output_fields_names(&self) -> Vec<FieldName> {
@@ -75,22 +85,22 @@ impl ParserExtensionTrait for FRNIntParser {
         "FRNIntParser".to_string()
     }
 
-    fn parse(&self, input: &str, output_name: &str) -> Option<Vec<(String, Value)>> {
+    fn parse(&self, input: &str, _: &str) -> Option<Vec<(String, Value)>> {
         if input.is_empty() {
             return None;
         }
 
-        let value: i64 = match input.parse() {
-            Ok(val) => val,
-            Err(e) => {
-                error!("Error while parsing integer FRN '{input}'. Error: {e}");
+        let reference = match input
+            .parse::<u64>()
+            .or_else(|_| input.parse::<i64>().map(|value| value as u64))
+        {
+            Ok(value) => value,
+            Err(error) => {
+                error!("Error while parsing integer FRN '{input}'. Error: {error}");
                 return None;
             }
         };
-        let width = 16;
-        let hex_str = format!("0x{value:0width$X}");
-
-        self.parser.parse(&hex_str, output_name)
+        Some(self.parser.split(reference))
     }
 
     fn output_fields_names(&self) -> Vec<FieldName> {
@@ -274,6 +284,33 @@ impl ParserExtensionTrait for SignedHashParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frn_hex_rejects_malformed_components() {
+        let parser = FRNHexParser::new("");
+        for input in [
+            "0xZZZZ000000000001",
+            "0x0001ZZ0000000001",
+            "0xééé00",
+            "0x10000000000000000",
+        ] {
+            assert!(parser.parse(input, "").is_none(), "{input}");
+        }
+    }
+
+    #[test]
+    fn frn_integer_accepts_unsigned_and_signed_64_bit_representations() {
+        let parser = FRNIntParser::new("");
+        let expected = vec![
+            ("sequence_number".to_owned(), Value::Int(65_535)),
+            ("record_number".to_owned(), Value::Int(281_474_976_710_655)),
+        ];
+        assert_eq!(
+            parser.parse("18446744073709551615", ""),
+            Some(expected.clone())
+        );
+        assert_eq!(parser.parse("-1", ""), Some(expected));
+    }
 
     #[test]
     fn file_attributes_parser_preserves_raw_hex_values() {

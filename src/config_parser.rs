@@ -19,6 +19,7 @@ pub struct PluginDescription {
     accepts_recovered_registry: bool,
     accepts_sqlite_wal: bool,
     accepts_source_timezone: bool,
+    accepts_system_hive: bool,
 }
 
 impl PluginDescription {
@@ -33,6 +34,7 @@ impl PluginDescription {
             accepts_recovered_registry: false,
             accepts_sqlite_wal: false,
             accepts_source_timezone: false,
+            accepts_system_hive: false,
         }
     }
 }
@@ -40,18 +42,20 @@ impl PluginDescription {
 #[pymethods]
 impl PluginDescription {
     #[new]
-    #[pyo3(signature = (command, description, *, accepts_recovered_registry=false, accepts_sqlite_wal=false, accepts_source_timezone=false))]
+    #[pyo3(signature = (command, description, *, accepts_recovered_registry=false, accepts_sqlite_wal=false, accepts_source_timezone=false, accepts_system_hive=false))]
     fn py_new(
         command: String,
         description: String,
         accepts_recovered_registry: bool,
         accepts_sqlite_wal: bool,
         accepts_source_timezone: bool,
+        accepts_system_hive: bool,
     ) -> Self {
         Self {
             accepts_recovered_registry,
             accepts_sqlite_wal,
             accepts_source_timezone,
+            accepts_system_hive,
             ..Self::new(command, description)
         }
     }
@@ -302,6 +306,7 @@ mod tests {
         assert!(!description.accepts_recovered_registry);
         assert!(!description.accepts_sqlite_wal);
         assert!(!description.accepts_source_timezone);
+        assert!(!description.accepts_system_hive);
     }
 
     #[test]
@@ -310,6 +315,7 @@ mod tests {
             "third_party".into(),
             "Inspects registry values".into(),
             true,
+            false,
             false,
             false,
         );
@@ -327,6 +333,7 @@ mod tests {
             false,
             true,
             false,
+            false,
         );
 
         assert!(description.accepts_sqlite_wal);
@@ -341,9 +348,27 @@ mod tests {
             false,
             false,
             true,
+            false,
         );
 
         assert!(description.accepts_source_timezone);
+        assert!(!description.accepts_recovered_registry);
+        assert!(!description.accepts_sqlite_wal);
+    }
+
+    #[test]
+    fn plugin_description_can_opt_in_to_system_hive_independently() {
+        let description = PluginDescription::py_new(
+            "third_party".into(),
+            "Correlates artifacts with SYSTEM".into(),
+            false,
+            false,
+            false,
+            true,
+        );
+
+        assert!(description.accepts_system_hive);
+        assert!(!description.accepts_source_timezone);
         assert!(!description.accepts_recovered_registry);
         assert!(!description.accepts_sqlite_wal);
     }

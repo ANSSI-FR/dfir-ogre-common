@@ -111,10 +111,11 @@ fn parse_mft_internal(
             if record.base_record != 0 {
                 return Ok(()); // merged into its base record through the index
             }
-            for error in index.reference_errors(&record) {
+            let complete = index.complete_record(&record);
+            for error in index.reference_errors(&record, &complete) {
                 report.add_error(error);
             }
-            for row in build_rows(&record, &mut index) {
+            for row in build_rows(&complete, &mut index) {
                 let mut mapped = Record::new();
                 for (name, value) in row.0 {
                     parser_tree.set_field_value(&name, value, &mut mapped)?;
@@ -608,7 +609,7 @@ impl MftIndex {
         record
     }
 
-    fn reference_errors(&self, base: &MftRecord) -> Vec<String> {
+    fn reference_errors(&self, base: &MftRecord, complete: &MftRecord) -> Vec<String> {
         let mut errors = Vec::new();
         if let AttributeList::Resident(list) = &base.attribute_list {
             for entry in list {
@@ -649,7 +650,6 @@ impl MftIndex {
                 }
             }
         }
-        let complete = self.complete_record(base);
         if complete
             .data_size()
             .is_some_and(|size| i64::try_from(size).is_err())
@@ -773,8 +773,6 @@ fn extension_of(name: &str) -> &str {
 /// One row per non-DOS file name of a base record (the DOS alias becomes
 /// `short_name`); a record with only a DOS name still produces a row.
 fn build_rows(record: &MftRecord, index: &mut MftIndex) -> Vec<Record> {
-    let merged = index.complete_record(record);
-    let record = &merged;
     let file_names = &record.file_names;
     if file_names.is_empty() {
         return Vec::new();
@@ -911,6 +909,10 @@ fn build_rows(record: &MftRecord, index: &mut MftIndex) -> Vec<Record> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    fn rows_for(record: &MftRecord, index: &mut MftIndex) -> Vec<Record> {
+        build_rows(&index.complete_record(record), index)
+    }
 
     const RECORD_SIZE: usize = 1024;
     const T0: u64 = 1_600_000_000;
@@ -1116,7 +1118,7 @@ mod tests {
     fn rows_of(number: u64) -> Vec<Record> {
         let (mut index, records) = index_and_records();
         let record = records.iter().find(|r| r.record_number == number).unwrap();
-        build_rows(record, &mut index)
+        rows_for(record, &mut index)
     }
 
     fn get<'a>(row: &'a Record, name: &str) -> &'a Value {
@@ -1151,7 +1153,7 @@ mod tests {
             0,
         );
         let record = parse_record(&mut raw, 7).unwrap();
-        let rows = build_rows(&record, &mut MftIndex::default());
+        let rows = rows_for(&record, &mut MftIndex::default());
         assert_eq!(
             ads_json(&rows[0]),
             serde_json::json!([
@@ -1195,13 +1197,18 @@ mod tests {
             },
         ];
         assert_eq!(
-            ads_json(&build_rows(&record, &mut index)[0]),
+            ads_json(&rows_for(&record, &mut index)[0]),
             serde_json::json!([
                 {"name": "partial", "size": null},
                 {"name": "complete", "size": u64::MAX},
             ])
         );
-        assert_eq!(index.reference_errors(&record).len(), 1);
+        assert_eq!(
+            index
+                .reference_errors(&record, &index.complete_record(&record))
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -1340,7 +1347,7 @@ mod tests {
             file_names: vec![parse_file_name(&file_name(6, 1, "wide.txt", 1, 0)[24..]).unwrap()],
             ..Default::default()
         };
-        let row = build_rows(&entry, &mut index).remove(0);
+        let row = rows_for(&entry, &mut index).remove(0);
         let frn = (u64::from(entry.sequence) << 48) | entry.record_number;
         for (name, value) in win_frn_hex_parser("")
             .0
@@ -1367,7 +1374,7 @@ mod tests {
         );
         let entry = parse_record(&mut raw, 15).unwrap();
         let (mut index, _) = index_and_records();
-        let rows = build_rows(&entry, &mut index);
+        let rows = rows_for(&entry, &mut index);
         assert_eq!(rows.len(), 2);
         assert_eq!(
             get(&rows[0], "file_path"),
@@ -1403,7 +1410,7 @@ mod tests {
         let mut ext = record(11, &[data(777, "")], 1, 1, (1 << 48) | 12);
         index.add(parse_record(&mut ext, 11).unwrap());
         index.finish();
-        let rows = build_rows(&base, &mut index);
+        let rows = rows_for(&base, &mut index);
         assert_eq!(rows[0].get("file_size"), None);
     }
 
@@ -1434,7 +1441,7 @@ mod tests {
             let mut index = MftIndex::default();
             index.add(parse_record(&mut ext, 11).unwrap());
             index.finish();
-            assert_eq!(build_rows(&base, &mut index)[0].get("file_size"), None);
+            assert_eq!(rows_for(&base, &mut index)[0].get("file_size"), None);
         }
     }
 
@@ -1468,7 +1475,7 @@ mod tests {
             index.add(entry.clone());
         }
         index.finish();
-        let rows = build_rows(file8, &mut index);
+        let rows = rows_for(file8, &mut index);
         assert_eq!(rows.len(), 1);
         assert_eq!(
             get(&rows[0], "file_path"),
@@ -1530,7 +1537,7 @@ mod tests {
         index.add(parse_record(&mut ext, 11).unwrap());
         index.finish();
         assert_eq!(
-            get(&build_rows(&base, &mut index)[0], "file_size"),
+            get(&rows_for(&base, &mut index)[0], "file_size"),
             &Value::Int(777)
         );
         let mut wrong_id = base.clone();
@@ -1538,7 +1545,7 @@ mod tests {
             panic!("resident list");
         };
         list[0].attribute_id = 9;
-        assert_eq!(build_rows(&wrong_id, &mut index)[0].get("file_size"), None);
+        assert_eq!(rows_for(&wrong_id, &mut index)[0].get("file_size"), None);
     }
 
     #[test]
@@ -1599,7 +1606,7 @@ mod tests {
         let mut index = MftIndex::default();
         index.add(parse_record(&mut ext, 11).unwrap());
         index.finish();
-        let rows = build_rows(&base, &mut index);
+        let rows = rows_for(&base, &mut index);
         assert_eq!(rows.len(), 1);
         assert_eq!(ads_json(&rows[0]), serde_json::json!([]));
         assert_eq!(get(&rows[0], "file_size"), &Value::Int(0));
@@ -1621,7 +1628,7 @@ mod tests {
         );
         let base = parse_record(&mut raw, 15).unwrap();
         let (mut index, _) = index_and_records();
-        let rows = build_rows(&base, &mut index);
+        let rows = rows_for(&base, &mut index);
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|row| row.get("short_name").is_none()));
     }
@@ -1651,14 +1658,24 @@ mod tests {
         let base = parse_record(&mut raw, 12).unwrap();
         let mut index = MftIndex::default();
         index.finish();
-        assert_eq!(index.reference_errors(&base).len(), 1);
-        assert_eq!(build_rows(&base, &mut index)[0].get("file_size"), None);
+        assert_eq!(
+            index
+                .reference_errors(&base, &index.complete_record(&base))
+                .len(),
+            1
+        );
+        assert_eq!(rows_for(&base, &mut index)[0].get("file_size"), None);
         let mut tail = data_non_resident(0);
         tail[0x10..0x18].copy_from_slice(&16u64.to_le_bytes());
         let mut raw = record(12, &[file_name(5, 5, "partial.txt", 1, 0), tail], 1, 1, 0);
         let base = parse_record(&mut raw, 12).unwrap();
-        assert_eq!(index.reference_errors(&base).len(), 1);
-        assert_eq!(build_rows(&base, &mut index)[0].get("file_size"), None);
+        assert_eq!(
+            index
+                .reference_errors(&base, &index.complete_record(&base))
+                .len(),
+            1
+        );
+        assert_eq!(rows_for(&base, &mut index)[0].get("file_size"), None);
         let mut raw = record(
             12,
             &[file_name(5, 5, "empty.txt", 1, 0), data(0, "")],
@@ -1667,9 +1684,13 @@ mod tests {
             0,
         );
         let base = parse_record(&mut raw, 12).unwrap();
-        assert!(index.reference_errors(&base).is_empty());
+        assert!(
+            index
+                .reference_errors(&base, &index.complete_record(&base))
+                .is_empty()
+        );
         assert_eq!(
-            get(&build_rows(&base, &mut index)[0], "file_size"),
+            get(&rows_for(&base, &mut index)[0], "file_size"),
             &Value::Int(0)
         );
     }
@@ -1688,8 +1709,13 @@ mod tests {
         let base = parse_record(&mut raw, 12).unwrap();
         let mut index = MftIndex::default();
         index.finish();
-        let rows = build_rows(&base, &mut index);
+        let rows = rows_for(&base, &mut index);
         assert_eq!(rows[0].get("file_size"), Some(&Value::Null()));
-        assert_eq!(index.reference_errors(&base).len(), 1);
+        assert_eq!(
+            index
+                .reference_errors(&base, &index.complete_record(&base))
+                .len(),
+            1
+        );
     }
 }

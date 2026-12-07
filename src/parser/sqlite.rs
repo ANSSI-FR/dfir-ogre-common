@@ -1,3 +1,5 @@
+use std::fmt::Write;
+
 use crate::{
     Error, Metadata, Output, Record, RunConfiguration, RunReport, Value,
     configuration::PluginConfiguration, field::MultiInputContext, field_mapping::FieldParserTree,
@@ -54,7 +56,10 @@ pub fn parse(
 ) -> Result<RunReport, Error> {
     runner::validate_configuration(&configuration, &plugin_config)?;
 
-    let conn = Connection::open_with_flags(input_file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let conn = Connection::open_with_flags(
+        immutable_uri(input_file)?,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )?;
     let data_mapping = &plugin_config.get_data_type_mapping(None)?;
     let field_mapping = data_mapping
         .field_mapping
@@ -113,6 +118,42 @@ pub fn parse(
         Ok(())
     });
     Ok(report)
+}
+
+// Ogre prepares a separate snapshot when a collected WAL is enabled.
+// Opening an input normally can also discover sibling WAL and SHM files.
+fn immutable_uri(input: &str) -> Result<String, Error> {
+    if input.contains('\0') {
+        return Err(Error::ConfigurationError(
+            "SQLite input path contains a NUL byte".to_owned(),
+        ));
+    }
+
+    let mut uri = String::new();
+    let suffix = if input.starts_with("file:") {
+        let (path, suffix) = input.split_at(input.find(['?', '#']).unwrap_or(input.len()));
+        uri.push_str(path);
+        suffix
+    } else {
+        uri.push_str("file:");
+        for byte in input.bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+                uri.push(char::from(byte));
+            } else {
+                write!(uri, "%{byte:02X}").unwrap();
+            }
+        }
+        ""
+    };
+    // SQLite uses the first occurrence of a URI parameter.
+    uri.push_str("?immutable=1");
+    if let Some(query) = suffix.strip_prefix('?') {
+        uri.push('&');
+        uri.push_str(query);
+    } else {
+        uri.push_str(suffix);
+    }
+    Ok(uri)
 }
 
 fn process_row(
@@ -210,6 +251,60 @@ mod tests {
                 has_primary_key: false,
             }],
         }
+    }
+
+    #[test]
+    fn sqlite_reader_accepts_literal_paths_and_existing_file_uris() {
+        let folder = Path::new(".tmp").join("sqlite_immutable_paths");
+        remove_dir_if_exists(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let input = folder.join("archive #100% é.sqlite");
+        let authoring = folder.join("authoring.sqlite");
+        let db = Connection::open(&authoring).unwrap();
+        db.execute_batch(concat!(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;",
+            "CREATE TABLE items (value TEXT); INSERT INTO items VALUES ('present');",
+            "PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO items VALUES ('wal-only');",
+        ))
+        .unwrap();
+        fs::copy(&authoring, &input).unwrap();
+        fs::copy(
+            folder.join("authoring.sqlite-wal"),
+            folder.join("archive #100% é.sqlite-wal"),
+        )
+        .unwrap();
+        let uri = "file:.tmp/sqlite_immutable_paths/archive%20%23100%25%20%C3%A9.sqlite?mode=ro&immutable=0#example";
+        let plugin = sqlite_plugin_config("items", "SELECT value FROM items", Parser::String());
+        for (label, path) in [("literal", input.to_str().unwrap()), ("uri", uri)] {
+            let output = OutputConfiguration::new(
+                label.into(),
+                folder.display().to_string(),
+                "file".into(),
+                "jsonl".into(),
+                "iso".into(),
+                false,
+                true,
+                Default::default(),
+            );
+            let report = parse_sqlite(
+                path,
+                RunConfiguration::new(vec![output], false, None),
+                plugin.clone(),
+                Metadata::new("host".into()),
+                0,
+            );
+            assert_eq!(report.last_error, None, "{label}");
+            assert_eq!(
+                report.output_reports[0].file_reports[0].num_lines, 1,
+                "{label}"
+            );
+            assert!(!folder.join("archive #100% é.sqlite-shm").exists());
+            let line = fs::read_to_string(folder.join(format!("{label}.items.jsonl"))).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(value["value"], "present");
+        }
+        drop(db);
+        remove_dir_if_exists(&folder);
     }
 
     #[test]

@@ -1,4 +1,6 @@
-use std::{fs::OpenOptions, path::Path, sync::Arc};
+use std::{fs::OpenOptions, io::Read, path::Path, sync::Arc};
+
+use flate2::read::MultiGzDecoder;
 
 use crate::{
     Error, FieldMapping, FileReport, Metadata, Record, Value,
@@ -16,7 +18,8 @@ fn open_writer(
     path: &Path,
     output_type: &OutputType,
     compression_level: u32,
-    header: Option<String>,
+    mut header: Option<String>,
+    check_existing_header: bool,
 ) -> Result<Box<dyn Writer + Send + Sync>, Error> {
     let file = OpenOptions::new()
         .read(true)
@@ -24,6 +27,25 @@ fn open_writer(
         .create(true)
         .open(path)?;
     let is_empty = file.metadata()?.len() == 0;
+    if let Some(header) = &mut header {
+        header.push('\n');
+        if !is_empty && check_existing_header {
+            let reader: Box<dyn Read> = match output_type {
+                OutputType::File => Box::new(&file),
+                OutputType::Gzip => Box::new(MultiGzDecoder::new(&file)),
+            };
+            let mut existing = Vec::with_capacity(header.len());
+            reader
+                .take(header.len() as u64)
+                .read_to_end(&mut existing)?;
+            if existing != header.as_bytes() {
+                return Err(Error::ConfigurationError(format!(
+                    "Cannot append to {} because its metadata CSV header differs. Choose a new output directory.",
+                    path.display(),
+                )));
+            }
+        }
+    }
 
     let mut writer: Box<dyn Writer + Send + Sync> = match output_type {
         OutputType::File => Box::new(FileWriter::new(file)),
@@ -31,7 +53,6 @@ fn open_writer(
     };
 
     if is_empty && let Some(mut header) = header {
-        header.push('\n');
         writer.write(&mut header)?;
     }
 
@@ -160,8 +181,6 @@ impl CsvFormatter {
         } else {
             (None, None)
         };
-        let data_writer = open_writer(&file_path, &output_type, compression_level, header)?;
-
         //create a metadata file writer if the output is normalized
         let (metadata_writer, metadata_file_report) = match normalized {
             true => {
@@ -171,14 +190,21 @@ impl CsvFormatter {
                 };
                 let mut header = String::new();
                 Metadata::csv_serialise_header(&mut header);
-                let metadata_writer =
-                    open_writer(&file_path, &output_type, compression_level, Some(header))?;
+                let metadata_writer = open_writer(
+                    &file_path,
+                    &output_type,
+                    compression_level,
+                    Some(header),
+                    true,
+                )?;
                 let mut metadata_file_report = report_template.clone();
                 metadata_file_report.file_name = file_path.display().to_string();
                 (Some(metadata_writer), Some(metadata_file_report))
             }
             false => (None, None),
         };
+
+        let data_writer = open_writer(&file_path, &output_type, compression_level, header, false)?;
 
         //create a timeline file writer if the output is normalized
         let (timeline_writer, timeline_file_report) = match normalized {
@@ -194,8 +220,13 @@ impl CsvFormatter {
                     };
                     let mut header = String::new();
                     TimeLine::csv_serialise_header(&mut header, normalized);
-                    let timeline_writer =
-                        open_writer(&file_path, &output_type, compression_level, Some(header))?;
+                    let timeline_writer = open_writer(
+                        &file_path,
+                        &output_type,
+                        compression_level,
+                        Some(header),
+                        false,
+                    )?;
                     let mut timeline_file_report = report_template;
                     timeline_file_report.file_name = file_path.display().to_string();
                     (Some(timeline_writer), Some(timeline_file_report))
@@ -432,6 +463,72 @@ mod tests {
         let mut decoded = String::new();
         decoder.read_to_string(&mut decoded).unwrap();
         decoded
+    }
+
+    #[test]
+    fn normalized_csv_checks_existing_metadata_header_before_appending() {
+        let folder = Path::new(".tmp").join("historical_csv_metadata_header");
+        remove_dir_if_exists(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let old_header = "computer;data_type;id;orc_id;folder;archive;subarchive;archive_filename;original_filename;vss;orc_start_date;creation_date;modif_date\n";
+        let configuration = crate::PluginConfiguration::from_str(
+            r#"<plugin parser="Json"><mapping data_type="events"><fields><field input="value" parser="String"/></fields></mapping></plugin>"#,
+            None,
+            None,
+        )
+        .unwrap();
+        for (output_type, extension) in [("file", "csv"), ("gzip", "csv.gz")] {
+            let sidecar = folder.join(format!("ogre_metadata.{extension}"));
+            let mut writer: Box<dyn Writer> = if output_type == "gzip" {
+                Box::new(GzipWriter::new(File::create(&sidecar).unwrap(), 6))
+            } else {
+                Box::new(FileWriter::new(File::create(&sidecar).unwrap()))
+            };
+            writer.write(&mut old_header.to_owned()).unwrap();
+            writer.close().unwrap();
+            let original = fs::read(&sidecar).unwrap();
+            let output_conf = crate::OutputConfiguration::new(
+                "historical".into(),
+                folder.display().to_string(),
+                output_type.into(),
+                "normalized_csv".into(),
+                "iso".into(),
+                false,
+                true,
+                Default::default(),
+            );
+            let open_output = || {
+                crate::Output::new(
+                    crate::RunConfiguration::new(vec![output_conf.clone()], false, None),
+                    configuration.clone(),
+                    Metadata::new("host".into()),
+                    None,
+                )
+            };
+            assert!(open_output().is_err());
+            assert_eq!(fs::read(&sidecar).unwrap(), original);
+            assert!(
+                !folder
+                    .join(format!("historical.events.{extension}"))
+                    .exists()
+            );
+
+            fs::remove_file(&sidecar).unwrap();
+            for _ in 0..2 {
+                open_output().unwrap().finalize().unwrap();
+            }
+            let updated = if output_type == "gzip" {
+                read_gzip(&sidecar)
+            } else {
+                fs::read_to_string(&sidecar).unwrap()
+            };
+            let lengths: Vec<_> = updated
+                .lines()
+                .map(|line| line.split(';').count())
+                .collect();
+            assert_eq!(lengths, [14, 14, 14]);
+        }
+        remove_dir_if_exists(&folder);
     }
 
     fn timeline_field_mapping_for_two_dates() -> FieldMapping {

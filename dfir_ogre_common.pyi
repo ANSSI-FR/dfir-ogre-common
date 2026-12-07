@@ -22,6 +22,10 @@ class BatchEntry:
     """a batch entry used by the OgreBatchPlugin"""
     file: str
     volume_id: str | None
+    capture_id: str | None
+    system_hive: str | None
+    system_hive_source: str | None
+    system_hive_prepared: bool
     run_config: RunConfiguration
     metadata: Metadata
 
@@ -998,6 +1002,7 @@ class PluginDescription:
         accepts_recovered_registry: bool = False,
         accepts_sqlite_wal: bool = False,
         accepts_source_timezone: bool = False,
+        accepts_system_hive: bool = False,
     ) -> None:
         """Initialize a PluginDescription instance.
 
@@ -1007,6 +1012,7 @@ class PluginDescription:
             accepts_recovered_registry: Whether the plugin can receive a recovered hive path.
             accepts_sqlite_wal: Whether the plugin can receive a SQLite snapshot prepared with its WAL.
             accepts_source_timezone: Whether the plugin requests source time zone discovery.
+            accepts_system_hive: Whether the plugin requests the verified SYSTEM companion.
         """
         ...
 
@@ -1018,6 +1024,9 @@ class PluginDescription:
 
     @property
     def accepts_source_timezone(self) -> bool: ...
+
+    @property
+    def accepts_system_hive(self) -> bool: ...
 
     def get_command(self) -> str:
         """Return the command name associated with this plugin."""

@@ -172,16 +172,41 @@ fn parse(
     output.write(record)
 }
 
-fn field_uses_integer_parser(field: &Field, input_name: &str) -> bool {
+fn field_matches_parser(
+    field: &Field,
+    input_name: &str,
+    matches: impl Fn(&Parser) -> bool + Copy,
+) -> bool {
     match field {
-        Field::Single { parser, .. } => parser.requires_checked_integer(),
-        Field::Array(field) => field_uses_integer_parser(&field.0, input_name),
+        Field::Single { parser, .. } => matches(parser),
+        Field::Array(field) => field_matches_parser(&field.0, input_name, matches),
         Field::Multi(group) => group.input_fields.iter().any(|field| {
             field.input_names().iter().any(|name| name == input_name)
-                && field_uses_integer_parser(field, input_name)
+                && field_matches_parser(field, input_name, matches)
         }),
         Field::Object { .. } => false,
     }
+}
+
+fn parses_numeric_date(parser: &Parser) -> bool {
+    use crate::DateInputCodec;
+
+    matches!(
+        parser,
+        Parser::DateTime(
+            DateInputCodec::FileTime()
+                | DateInputCodec::Timestamp()
+                | DateInputCodec::TimestampHex()
+                | DateInputCodec::TimestampMs()
+                | DateInputCodec::TimestampNs()
+        )
+    )
+}
+
+fn field_parses_json_value(field: &Field, input_name: &str, value: &JsonValue) -> bool {
+    field_matches_parser(field, input_name, |parser| {
+        parser.requires_checked_integer() || (value.is_number() && parses_numeric_date(parser))
+    })
 }
 
 fn parse_mapped_field(
@@ -201,10 +226,10 @@ fn parse_mapped_field(
             if parser
                 .fields
                 .iter()
-                .any(|field| field_uses_integer_parser(field, input_name))
+                .any(|field| field_parses_json_value(field, input_name, value))
             {
                 for field in &parser.fields {
-                    if field_uses_integer_parser(field, input_name)
+                    if field_parses_json_value(field, input_name, value)
                         && (!value.is_null() || matches!(field, Field::Multi(_)))
                     {
                         let input = (!value.is_null()).then(|| value.to_string());
@@ -232,10 +257,9 @@ fn parse_mapped_field(
             let ParserType::Field { parser } = field.0.as_ref() else {
                 return Ok(false);
             };
-            let integer = parser
-                .fields
-                .iter()
-                .any(|field| field_uses_integer_parser(field, input_name));
+            let integer = parser.fields.iter().any(|field| {
+                field_matches_parser(field, input_name, Parser::requires_checked_integer)
+            });
             let JsonValue::Array(values) = value else {
                 if integer && !value.is_null() {
                     return Err(Error::ValueTypeInvalid(
@@ -245,7 +269,10 @@ fn parse_mapped_field(
                 }
                 return Ok(false);
             };
-            if parser.fields.len() == 1 && !integer {
+            if parser.fields.len() == 1
+                && !integer
+                && !field_matches_parser(&parser.fields[0], input_name, parses_numeric_date)
+            {
                 return Ok(false);
             }
             for field in &parser.fields {
@@ -254,7 +281,7 @@ fn parse_mapped_field(
                     let item = match value {
                         JsonValue::Null => Ok(Some(Value::Null())),
                         JsonValue::String(value) => field.get_value(Some(value)),
-                        value if field_uses_integer_parser(field, input_name) => {
+                        value if field_parses_json_value(field, input_name, value) => {
                             field.get_value(Some(&value.to_string()))
                         }
                         value => get_values(
@@ -652,6 +679,28 @@ mod tests {
         assert_eq!(record.get("value"), Some(&Value::UInt(u64::MAX)));
         let signed = r#"<field input="value" parser="Int"/>"#;
         assert!(parse_integer_mapping(r#"{"value":18446744073709551615}"#, signed).is_err());
+    }
+
+    #[test]
+    fn json_numeric_dates_use_the_configured_codec_without_changing_other_fields() {
+        let fields = concat!(
+            r#"<field input="stamp" output="date" parser="DateTime" date_codec="timestamp_ms"/>"#,
+            r#"<field input="stamp" output="number" parser="String"/>"#,
+            r#"<array><field input="times" parser="DateTime" date_codec="timestamp_ns"/></array>"#,
+        );
+        let record = parse_integer_mapping(
+            r#"{"stamp":1700000000123,"times":[1700000000123456789,null]}"#,
+            fields,
+        )
+        .unwrap();
+        let date = chrono::DateTime::from_timestamp(1_700_000_000, 123_000_000).unwrap();
+        let precise = chrono::DateTime::from_timestamp(1_700_000_000, 123_456_789).unwrap();
+        assert_eq!(record.get("date"), Some(&Value::Date(date)));
+        assert_eq!(record.get("number"), Some(&Value::Int(1_700_000_000_123)));
+        assert_eq!(
+            record.get("times"),
+            Some(&Value::Array(vec![Value::Date(precise), Value::Null()]))
+        );
     }
 
     #[test]
