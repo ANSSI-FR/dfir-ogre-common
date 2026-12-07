@@ -43,6 +43,8 @@ pub struct Metadata {
     pub orc_start_date: Option<DateTime<Utc>>,
     pub creation_date: Option<DateTime<Utc>>,
     pub modif_date: Option<DateTime<Utc>>,
+    /// IANA time zone of the source system, when known.
+    pub source_timezone: Option<String>,
 }
 
 #[pymethods]
@@ -89,12 +91,18 @@ impl Metadata {
             hash_util::write_field(hasher, name);
             hash_util::write_option_date(hasher, value.as_ref());
         }
+
+        // Preserve existing IDs for metadata with no source time zone.
+        if let Some(timezone) = &self.source_timezone {
+            hash_util::write_field(hasher, "source_timezone");
+            hash_util::write_str(hasher, timezone);
+        }
     }
 
     /// Writes the CSV header line for all metadata fields into `buffer`.
     ///
     /// Fields are joined using the library‑wide `CSV_DELIMITER`.  The order
-    /// matches the order used by `to_record`.
+    /// matches the order used by `csv_serialise`.
     pub fn csv_serialise_header(buffer: &mut String) {
         buffer.push_str("computer");
         buffer.push(CSV_DELIMITER);
@@ -121,6 +129,8 @@ impl Metadata {
         buffer.push_str("creation_date");
         buffer.push(CSV_DELIMITER);
         buffer.push_str("modif_date");
+        buffer.push(CSV_DELIMITER);
+        buffer.push_str("source_timezone");
     }
 
     pub fn csv_serialise(&self, buffer: &mut String, date_codec: &DateOutputCodec) {
@@ -138,6 +148,7 @@ impl Metadata {
         Self::serialise_csv_date(&mut row, &self.orc_start_date, date_codec);
         Self::serialise_csv_date(&mut row, &self.creation_date, date_codec);
         Self::serialise_csv_date(&mut row, &self.modif_date, date_codec);
+        row.optional_quoted_field(self.source_timezone.as_deref());
     }
 
     fn serialise_csv_date(
@@ -177,6 +188,7 @@ impl Metadata {
             date_codec,
         );
         Self::serialise_json_date(&mut object, "modif_date", &self.modif_date, date_codec);
+        Self::serialise_json_string(&mut object, "source_timezone", &self.source_timezone);
         object.finish();
     }
 
@@ -296,6 +308,7 @@ mod tests {
             "orc_start_date",
             "creation_date",
             "modif_date",
+            "source_timezone",
         ]
         .join(&crate::format_csv::CSV_DELIMITER.to_string());
 
@@ -343,7 +356,7 @@ mod tests {
         for (line_nb, record) in reader.records().enumerate() {
             line_number = line_nb + 1;
             let rec = record.unwrap();
-            assert_eq!(13, rec.len());
+            assert_eq!(14, rec.len());
 
             assert_eq!(&rec[0], "host1");
             assert_eq!(&rec[1], "evtx");
@@ -358,6 +371,7 @@ mod tests {
             assert_eq!(&rec[10], "2023-03-03T00:00:00.000000+00:00");
             assert_eq!(&rec[11], "2020-01-01T00:00:00.000000+00:00");
             assert_eq!(&rec[12], "2021-02-02T00:00:00.000000+00:00");
+            assert_eq!(&rec[13], "");
         }
         assert_eq!(1, line_number);
     }
@@ -375,6 +389,32 @@ mod tests {
 
         let expected = r#"{"computer":"host1","data_type":"evtx","folder":"folder \"quoted\"","creation_date":"2020-01-01T00:00:00.000000+00:00"}"#;
         assert_eq!(buffer, expected);
+    }
+
+    #[test]
+    fn source_timezone_is_serialised_and_changes_the_metadata_id() {
+        let without_timezone = Metadata::new("host1".to_owned());
+        let mut with_timezone = without_timezone.clone();
+        with_timezone.source_timezone = Some("Europe/Paris".to_owned());
+
+        let mut json = String::new();
+        with_timezone.json_serialise(&mut json, &DateOutputCodec::Iso());
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["source_timezone"], "Europe/Paris");
+
+        let mut csv = String::new();
+        with_timezone.csv_serialise(&mut csv, &DateOutputCodec::Iso());
+        assert!(csv.ends_with(";\"Europe/Paris\""));
+
+        let hash = |metadata: &Metadata| {
+            let mut hasher = blake3::Hasher::new();
+            metadata.compute_id(&mut hasher);
+            hasher.finalize()
+        };
+        assert_ne!(hash(&without_timezone), hash(&with_timezone));
+        let mut other_timezone = with_timezone.clone();
+        other_timezone.source_timezone = Some("America/New_York".to_owned());
+        assert_ne!(hash(&with_timezone), hash(&other_timezone));
     }
 
     #[test]
@@ -408,6 +448,6 @@ mod tests {
 
         assert_eq!(&record[0], "host;\"one\"\nnext");
         assert_eq!(&record[1], "evtx;\"type\"\nnext");
-        assert_eq!(13, record.len());
+        assert_eq!(14, record.len());
     }
 }

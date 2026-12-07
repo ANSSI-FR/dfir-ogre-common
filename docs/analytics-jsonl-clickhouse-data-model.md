@@ -74,6 +74,7 @@ always emitted.
 | `orc_start_date` | formatted string | Optional |
 | `creation_date` | formatted string | Optional |
 | `modif_date` | formatted string | Optional |
+| `source_timezone` | IANA time zone string | Optional |
 
 Optional metadata fields are omitted rather than emitted as `null`.
 
@@ -149,7 +150,8 @@ CREATE TABLE metadata
     vss Nullable(String),
     orc_start_date Nullable(DateTime64(6, 'UTC')),
     creation_date Nullable(DateTime64(6, 'UTC')),
-    modif_date Nullable(DateTime64(6, 'UTC'))
+    modif_date Nullable(DateTime64(6, 'UTC')),
+    source_timezone Nullable(String)
 )
 ENGINE = ReplacingMergeTree()
 ORDER BY id;

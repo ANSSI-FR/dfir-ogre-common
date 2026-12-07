@@ -18,6 +18,7 @@ pub struct PluginDescription {
     description: String,
     accepts_recovered_registry: bool,
     accepts_sqlite_wal: bool,
+    accepts_source_timezone: bool,
 }
 
 impl PluginDescription {
@@ -31,6 +32,7 @@ impl PluginDescription {
             description,
             accepts_recovered_registry: false,
             accepts_sqlite_wal: false,
+            accepts_source_timezone: false,
         }
     }
 }
@@ -38,16 +40,18 @@ impl PluginDescription {
 #[pymethods]
 impl PluginDescription {
     #[new]
-    #[pyo3(signature = (command, description, *, accepts_recovered_registry=false, accepts_sqlite_wal=false))]
+    #[pyo3(signature = (command, description, *, accepts_recovered_registry=false, accepts_sqlite_wal=false, accepts_source_timezone=false))]
     fn py_new(
         command: String,
         description: String,
         accepts_recovered_registry: bool,
         accepts_sqlite_wal: bool,
+        accepts_source_timezone: bool,
     ) -> Self {
         Self {
             accepts_recovered_registry,
             accepts_sqlite_wal,
+            accepts_source_timezone,
             ..Self::new(command, description)
         }
     }
@@ -297,6 +301,7 @@ mod tests {
         assert_eq!(description.get_description(), "Collects Windows event logs");
         assert!(!description.accepts_recovered_registry);
         assert!(!description.accepts_sqlite_wal);
+        assert!(!description.accepts_source_timezone);
     }
 
     #[test]
@@ -305,6 +310,7 @@ mod tests {
             "third_party".into(),
             "Inspects registry values".into(),
             true,
+            false,
             false,
         );
 
@@ -320,10 +326,26 @@ mod tests {
             "Reads SQLite databases".into(),
             false,
             true,
+            false,
         );
 
         assert!(description.accepts_sqlite_wal);
         assert!(!description.accepts_recovered_registry);
+    }
+
+    #[test]
+    fn plugin_description_can_opt_in_to_source_timezone_independently() {
+        let description = PluginDescription::py_new(
+            "third_party".into(),
+            "Parses timestamps in source local time".into(),
+            false,
+            false,
+            true,
+        );
+
+        assert!(description.accepts_source_timezone);
+        assert!(!description.accepts_recovered_registry);
+        assert!(!description.accepts_sqlite_wal);
     }
 
     #[test]

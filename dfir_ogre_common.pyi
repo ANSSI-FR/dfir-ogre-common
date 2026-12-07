@@ -398,6 +398,7 @@ class Metadata:
     orc_start_date: Optional[datetime]
     creation_date: Optional[datetime]
     modif_date: Optional[datetime]
+    source_timezone: Optional[str]
 
     def __init__(self, computer: str) -> None: ...
 
@@ -991,6 +992,7 @@ class PluginDescription:
         *,
         accepts_recovered_registry: bool = False,
         accepts_sqlite_wal: bool = False,
+        accepts_source_timezone: bool = False,
     ) -> None:
         """Initialize a PluginDescription instance.
 
@@ -999,6 +1001,7 @@ class PluginDescription:
             description: A human-readable description of the plugin's functionality.
             accepts_recovered_registry: Whether the plugin can receive a recovered hive path.
             accepts_sqlite_wal: Whether the plugin can receive a SQLite snapshot prepared with its WAL.
+            accepts_source_timezone: Whether the plugin requests source time zone discovery.
         """
         ...
 
@@ -1007,6 +1010,9 @@ class PluginDescription:
 
     @property
     def accepts_sqlite_wal(self) -> bool: ...
+
+    @property
+    def accepts_source_timezone(self) -> bool: ...
 
     def get_command(self) -> str:
         """Return the command name associated with this plugin."""
