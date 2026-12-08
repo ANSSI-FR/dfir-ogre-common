@@ -698,6 +698,7 @@ fn get_parser(
         "String" => Parser::String(),
         "StringToUpper" => Parser::StringToUpper(),
         "StringToLower" => Parser::StringToLower(),
+        "Guid" => Parser::Guid(),
         "IntRadix" => {
             let radix = elem.attributes.get("radix").cloned();
             match radix {
@@ -1082,6 +1083,47 @@ mod tests {
             record.get("fallback"),
             Some(&crate::Value::String("n/a".into()))
         );
+    }
+
+    #[test]
+    fn guid_mapping_normalizes_only_complete_values() {
+        let xml = r#"<plugin parser="Test"><mapping data_type="test"><fields>
+            <field input="SnapshotID" output="snapshot_id" parser="Guid"/>
+        </fields></mapping></plugin>"#;
+        let config = PluginConfiguration::from_str(xml, None, None).unwrap();
+        let mut tree = config.get_parsers(None).unwrap();
+        let parser = tree.get_parser("SnapshotID").unwrap();
+        let guid = "F20DA720-C02F-11CE-927B-0800095AE340";
+        let lower = "f20da720-c02f-11ce-927b-0800095ae340";
+        let braced = format!("{{{guid}}}");
+        let braced_lower = format!("{{{lower}}}");
+        let embedded = format!("device/{{{guid}}}");
+        let unclosed = format!("{{{guid}");
+        let spaced = format!("{guid} ");
+        let misplaced_dash = "F20DA72-0C02F-11CE-927B-0800095AE340";
+        let nonhex = "G20DA720-C02F-11CE-927B-0800095AE340";
+        for (input, expected) in [
+            (guid, lower),
+            (lower, lower),
+            (&braced, &braced_lower),
+            (&embedded, &embedded),
+            (&unclosed, &unclosed),
+            (&spaced, &spaced),
+            (misplaced_dash, misplaced_dash),
+            (nonhex, nonhex),
+        ] {
+            let mut record = crate::Record::new();
+            parser.parse(Some(input), &mut record).unwrap();
+            assert_eq!(
+                record.get("snapshot_id"),
+                Some(&crate::Value::String(expected.into()))
+            );
+        }
+        for input in [Some(""), None] {
+            let mut record = crate::Record::new();
+            parser.parse(input, &mut record).unwrap();
+            assert_eq!(record.get("snapshot_id"), Some(&crate::Value::Null()));
+        }
     }
 
     #[test]

@@ -48,6 +48,9 @@ pub enum Parser {
     /// Convert the input string to lowercase.
     StringToLower(),
 
+    /// Lowercase canonical GUID strings, preserving braces and unrecognized values.
+    Guid(),
+
     /// Parses the input as a date/time string using the provided date codec, which defines the expected format.
     DateTime(DateInputCodec),
 
@@ -60,6 +63,25 @@ pub enum Parser {
     /// extends the basic parser with user defined parser. This struct encapsulate the PaserExtensionTrait to be able to call it from python
     Extension(ParserExtension),
 }
+/// Lowercase a complete canonical GUID, preserving optional braces and other text.
+#[pyfunction]
+pub fn normalize_guid(input: &str) -> String {
+    let bytes = match input.as_bytes() {
+        [b'{', inner @ .., b'}'] => inner,
+        bytes => bytes,
+    };
+    let canonical = bytes.len() == 36
+        && bytes.iter().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => *byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        });
+    if canonical {
+        input.to_ascii_lowercase()
+    } else {
+        input.to_owned()
+    }
+}
+
 impl Parser {
     pub(crate) fn requires_checked_integer(&self) -> bool {
         match self {
@@ -201,6 +223,7 @@ impl Parser {
             Parser::String() => Some(Value::String(input.to_owned())),
             Parser::StringToUpper() => Some(Value::String(input.to_owned().to_uppercase())),
             Parser::StringToLower() => Some(Value::String(input.to_owned().to_lowercase())),
+            Parser::Guid() => (!input.is_empty()).then(|| Value::String(normalize_guid(input))),
             Parser::DateTime(codec) => {
                 let date = parse_date(input, codec)?;
                 Some(Value::Date(date))

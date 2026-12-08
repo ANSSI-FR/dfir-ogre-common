@@ -905,6 +905,11 @@ class Parser:
         ...
 
     @classmethod
+    def Guid(cls) -> Parser:
+        """Lowercase canonical GUID strings, preserving braces and unrecognized values."""
+        ...
+
+    @classmethod
     def StringToUpper(cls) -> Parser:
         """A parser that convert the input string to uppercase"""
         ...
@@ -1455,6 +1460,10 @@ OSError
 RuntimeError
     If extraction fails for any other reason (e.g., bad password).
 """
+
+def normalize_guid(input: str) -> str:
+    """Lowercase a complete canonical GUID, preserving optional braces and other text."""
+    ...
 
 def security_descriptor_from_bytes(b: bytes) -> SecurityDescriptor:
     """Constructs a SecurityDescriptor from binary data.

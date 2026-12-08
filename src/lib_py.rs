@@ -7,7 +7,10 @@ use crate::{
     config_parser::{OutputConfiguration, PluginDescription, RunConfiguration},
     configuration::{DataTypeMapping, PluginConfiguration},
     date_util::{DateInputCodec, DateOutputCodec},
-    field::{ArrayField, Field, FieldName, MultiParser, Parser, ParserExtension, PyParser},
+    field::{
+        ArrayField, Field, FieldName, MultiParser, Parser, ParserExtension, PyParser,
+        normalize_guid,
+    },
     field_mapping::{FieldMapping, FieldParser, FieldParserTree},
     getthis::resolve_getthis_sample,
     output::{COMPRESSION_LEVEL, Output, OutputReport},
@@ -144,6 +147,7 @@ pub fn dfir_ogre_common(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Value>()?;
     m.add_function(wrap_pyfunction!(extract_7z_file, m)?)?;
     m.add_function(wrap_pyfunction!(extract_7z_files, m)?)?;
+    m.add_function(wrap_pyfunction!(normalize_guid, m)?)?;
     m.add_function(wrap_pyfunction!(parse_csv, m)?)?;
     m.add_function(wrap_pyfunction!(parse_evtx, m)?)?;
     m.add_function(wrap_pyfunction!(parse_hive_keys, m)?)?;
