@@ -122,9 +122,8 @@ impl Value {
                     }
                 }
                 Value::String(v) => {
-                    let escaped = escape_special_chars(v);
                     buffer.push('\"');
-                    buffer.push_str(&escaped);
+                    push_escaped_json(buffer, v);
                     buffer.push('\"');
                 }
                 Value::Array(field_values) => {
@@ -155,7 +154,7 @@ impl Value {
                 Value::Date(date_time) => {
                     let v = serialize_date(date_time, date_codec);
                     buffer.push('\"');
-                    buffer.push_str(&escape_special_chars(&v));
+                    push_escaped_json(buffer, &v);
                     buffer.push('\"');
                 }
 
@@ -359,30 +358,35 @@ impl Value {
     }
 }
 
-/// Escape a string so that it can be safely embedded inside a string literal.
-///
-pub fn escape_special_chars(v: &str) -> String {
-    // overestimate to vaoid realocating
-    let mut result = String::with_capacity(v.len() * 2);
-    for c in v.chars() {
-        match c {
-            '\\' => result.push_str("\\\\"),
-            '\"' => result.push_str("\\\""),
-            '\n' => result.push_str("\\n"),
-            '\r' => result.push_str("\\r"),
-            '\t' => result.push_str("\\t"),
-            '\x08' => result.push_str("\\b"),     // backspace
-            '\x0C' => result.push_str("\\f"),     // form feed
-            '\x0B' => result.push_str("\\u000B"), // vertical tab
-            '\u{0000}'..='\u{001F}' | '\u{007F}' => {
-                // Escape all C0 and DEL control chars
-                result.push_str("\\u");
-                result.push_str(&format!("{:04X}", c as u32));
-            }
-            c => result.push(c),
-        }
-    }
+/// Escape a string so that it can be safely embedded inside a JSON string literal.
+pub fn escape_special_chars(value: &str) -> String {
+    let mut result = String::with_capacity(value.len());
+    push_escaped_json(&mut result, value);
     result
+}
+
+pub(crate) fn push_escaped_json(buffer: &mut String, value: &str) {
+    use std::fmt::Write as _;
+
+    let mut start = 0;
+    for (index, byte) in value.bytes().enumerate() {
+        if !matches!(byte, b'\\' | b'"' | 0..=31 | 127) {
+            continue;
+        }
+        buffer.push_str(&value[start..index]);
+        match byte {
+            b'\\' => buffer.push_str("\\\\"),
+            b'"' => buffer.push_str("\\\""),
+            b'\n' => buffer.push_str("\\n"),
+            b'\r' => buffer.push_str("\\r"),
+            b'\t' => buffer.push_str("\\t"),
+            8 => buffer.push_str("\\b"),
+            12 => buffer.push_str("\\f"),
+            _ => write!(buffer, "\\u{byte:04X}").expect("writing to a String cannot fail"),
+        }
+        start = index + 1;
+    }
+    buffer.push_str(&value[start..]);
 }
 
 /// Escape a string so that it can be safely embedded inside a string literal.
@@ -453,6 +457,8 @@ mod tests {
             ("\x08", "\\b"),
             ("\x0B", "\\u000B"),
             ("\x01", "\\u0001"),
+            ("\x1F\x7F", "\\u001F\\u007F"),
+            ("é東\t🦀\\fin", "é東\\t🦀\\\\fin"),
         ];
         for (input, expected) in cases {
             assert_eq!(escape_special_chars(input), expected);

@@ -1,5 +1,7 @@
 use crate::{
-    Error, escape_special_chars, format_csv::CSV_DELIMITER, value::escape_special_chars_csv,
+    Error,
+    format_csv::CSV_DELIMITER,
+    value::{escape_special_chars_csv, push_escaped_json},
 };
 
 pub(crate) struct JsonObjectWriter<'a> {
@@ -39,7 +41,7 @@ impl<'a> JsonObjectWriter<'a> {
     pub(crate) fn string_field(&mut self, name: &str, value: &str) {
         self.field_raw(name, |buffer| {
             buffer.push('"');
-            buffer.push_str(&escape_special_chars(value));
+            push_escaped_json(buffer, value);
             buffer.push('"');
         });
     }
@@ -68,7 +70,7 @@ impl<'a> JsonObjectWriter<'a> {
             self.buffer.push(',');
         }
         self.buffer.push('"');
-        self.buffer.push_str(&escape_special_chars(name));
+        push_escaped_json(self.buffer, name);
         self.buffer.push_str("\":");
         self.fields += 1;
     }
