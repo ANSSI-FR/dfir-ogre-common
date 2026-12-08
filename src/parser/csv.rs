@@ -152,10 +152,12 @@ fn parse_lines(
 ) {
     let mut tuple = Record::new();
 
-    for (line_nb, record) in reader.records().enumerate() {
+    let mut string_record = csv::StringRecord::new();
+    for line_nb in 1.. {
         multi_input_context.clear();
-        match record {
-            Ok(string_record) => {
+        match reader.read_record(&mut string_record) {
+            Ok(false) => break,
+            Ok(true) => {
                 for (column, data) in string_record.iter().enumerate() {
                     let Some(converter) = converters.get_mut(column) else {
                         continue;
@@ -167,7 +169,7 @@ fn parse_lines(
                                 &mut tuple,
                                 multi_input_context,
                             ) {
-                                let err = Error::ParsingColumn(line_nb + 1, e.to_string(), column);
+                                let err = Error::ParsingColumn(line_nb, e.to_string(), column);
                                 if runner::record_error(
                                     run_report,
                                     err.to_string(),
@@ -181,7 +183,7 @@ fn parse_lines(
                     }
                 }
                 if let Err(e) = output.write(&mut tuple) {
-                    let err = Error::ParsingLine(line_nb + 1, e.to_string());
+                    let err = Error::ParsingLine(line_nb, e.to_string());
                     tuple.clear();
                     if runner::record_error(run_report, err.to_string(), log_before_fail) {
                         break;
@@ -189,7 +191,7 @@ fn parse_lines(
                 }
             }
             Err(e) => {
-                let err = Error::ParsingLine(line_nb + 1, e.to_string());
+                let err = Error::ParsingLine(line_nb, e.to_string());
                 tuple.clear();
                 if runner::record_error(run_report, err.to_string(), log_before_fail) {
                     break;
