@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::fmt::Display;
 use std::fs::File;
 use std::io::Read;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::{
     Error, Record, Value,
@@ -20,6 +21,7 @@ use regex::Regex;
 use zerocopy::SplitByteSlice;
 
 const MAX_DWORD_SCALAR_SIZE: u32 = 8;
+const MAX_CACHED_DESCRIPTORS: usize = 64;
 
 #[pyclass]
 /// Represents a registry hive loaded from a file.
@@ -108,6 +110,7 @@ impl Registry {
 struct HiveData {
     input_file: String,
     hive_data: Vec<u8>,
+    descriptors: Mutex<HashMap<u32, Arc<SecurityDescriptor>>>,
 }
 impl HiveData {
     /// Creates a new HiveData instance from a file
@@ -129,6 +132,7 @@ impl HiveData {
         Ok(Self {
             input_file: input_file.to_string(),
             hive_data,
+            descriptors: Mutex::default(),
         })
     }
 
@@ -141,6 +145,23 @@ impl HiveData {
                 self.input_file.to_owned()
             ))
         })
+    }
+
+    fn security_descriptor<B: SplitByteSlice>(
+        &self,
+        node: &KeyNode<'_, B>,
+    ) -> Result<Arc<SecurityDescriptor>, Error> {
+        let offset = node.security_descriptor_offset();
+        let mut descriptors = self.descriptors.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(descriptor) = descriptors.get(&offset) {
+            return Ok(Arc::clone(descriptor));
+        }
+        let bytes = node.security_descriptor()?;
+        let descriptor = Arc::new(security_descriptor_from_bytes(&bytes)?);
+        if descriptors.len() < MAX_CACHED_DESCRIPTORS {
+            descriptors.insert(offset, Arc::clone(&descriptor));
+        }
+        Ok(descriptor)
     }
 }
 
@@ -156,8 +177,7 @@ pub struct RegKey {
     key_range: KeyNodeItemRange,
     #[pyo3(get)]
     mtime: DateTime<Utc>,
-    #[pyo3(get)]
-    security_descriptor: SecurityDescriptor,
+    security_descriptor: Arc<SecurityDescriptor>,
     #[pyo3(get)]
     path: String,
     #[pyo3(get)]
@@ -178,15 +198,14 @@ impl RegKey {
         let key_name = node.name()?.to_string_lossy();
 
         let filetime = from_filetime(node.timestamp())?;
-        let security_descriptor_b = node.security_descriptor()?;
+        let security_descriptor = hive.security_descriptor(node)?;
         let path = format!("{path}\\{key_name}");
-        let key_security = security_descriptor_from_bytes(&security_descriptor_b)?;
 
         let mut hive_key = RegKey {
             hive: hive.clone(),
             key_range: node.item_range.clone(),
             mtime: filetime,
-            security_descriptor: key_security,
+            security_descriptor,
             path: path.to_string(),
             name: key_name,
             values: RegValues(IndexMap::new()),
@@ -212,6 +231,11 @@ impl RegKey {
 
 #[pymethods]
 impl RegKey {
+    #[getter]
+    fn security_descriptor(&self) -> SecurityDescriptor {
+        self.security_descriptor.as_ref().clone()
+    }
+
     /// Gets every sub keys of this registry key
     pub fn sub_keys(&self) -> Result<Vec<RegKey>, Error> {
         let hive = self.hive.hive()?;
@@ -858,6 +882,59 @@ mod tests {
                 assert!(!message.is_empty());
             }
             other => panic!("unexpected error: {other}"),
+        }
+    }
+
+    #[test]
+    fn parent_and_child_share_the_decoded_security_descriptor() {
+        let registry = Registry::load_registry("test_data/hive/testhive", "").unwrap();
+        let parent = registry.glob_keys(r"\subpath-test").unwrap().pop().unwrap();
+        let child = parent.sub_key("no-subkeys").unwrap().unwrap();
+        assert!(Arc::ptr_eq(
+            &parent.security_descriptor,
+            &child.security_descriptor
+        ));
+
+        let hive = registry.hive().unwrap();
+        let node = hive
+            .root_key_node()
+            .unwrap()
+            .subkey("subpath-test")
+            .unwrap()
+            .unwrap();
+        let expected =
+            security_descriptor_from_bytes(&node.security_descriptor().unwrap()).unwrap();
+        assert_eq!(
+            child.security_descriptor().to_record(),
+            expected.to_record()
+        );
+    }
+
+    #[test]
+    fn descriptor_read_errors_are_isolated_per_hive() {
+        let path = "test_data/hive/testhive";
+        let good = Registry::load_registry(path, "").unwrap();
+        assert_eq!(good.glob_keys(r"\subpath-test").unwrap().len(), 1);
+
+        let mut bad = Registry::load_registry(path, "").unwrap();
+        let hive = bad.hive().unwrap();
+        let node = hive
+            .root_key_node()
+            .unwrap()
+            .subkey("subpath-test")
+            .unwrap()
+            .unwrap();
+        // Hive cell offsets start just after the 4096-byte base block.
+        let cell = 4096 + node.security_descriptor_offset() as usize;
+        let bytes = &mut Arc::get_mut(&mut bad.hive_data).unwrap().hive_data;
+        assert_eq!(&bytes[cell + 4..cell + 6], b"sk");
+        bytes[cell..cell + 4].copy_from_slice(&7_i32.to_le_bytes());
+
+        for _ in 0..2 {
+            assert!(matches!(
+                bad.glob_keys(r"\subpath-test"),
+                Err(Error::NtHive(NtHiveError::InvalidSizeFieldAlignment { .. }))
+            ));
         }
     }
 
