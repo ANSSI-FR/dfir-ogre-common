@@ -8,7 +8,7 @@ use dfir_nt_hive::{Hive, KeyNode, KeyValue, KeyValueData, KeyValueDataType, NtHi
 
 use pyo3::prelude::*;
 use regex::Regex;
-use std::{fs::File, io::Read};
+use std::{collections::HashMap, fs::File, io::Read};
 use zerocopy::SplitByteSlice;
 
 const HIVE_KEY_PATH: &str = "path";
@@ -374,6 +374,7 @@ fn parse_values(
             key_output,
             &regex,
             truncate_values_after,
+            &mut HashMap::new(),
             report,
         )
     });
@@ -383,6 +384,7 @@ fn parse_values(
 fn build_value_base_record<B>(
     key_node: &KeyNode<'_, B>,
     path: &str,
+    descriptors: &mut HashMap<u32, Record>,
     report: &mut RunReport,
 ) -> Record
 where
@@ -399,12 +401,24 @@ where
         }
     }
 
+    let offset = key_node.security_descriptor_offset();
+    if let Some(descriptor) = descriptors.get(&offset) {
+        record.add(
+            HIVE_VALUE_SECURITY_DESCRIPTOR,
+            Value::Object(descriptor.clone()),
+        );
+        return record;
+    }
     match key_node.security_descriptor() {
         Ok(bytes) => match security_descriptor_from_bytes(&bytes) {
-            Ok(descriptor) => record.add(
-                HIVE_VALUE_SECURITY_DESCRIPTOR,
-                Value::Object(descriptor.to_record()),
-            ),
+            Ok(descriptor) => {
+                let descriptor = descriptor.to_record();
+                // Bound retained ACLs even on hives with a unique descriptor per key.
+                if descriptors.len() < 1024 {
+                    descriptors.insert(offset, descriptor.clone());
+                }
+                record.add(HIVE_VALUE_SECURITY_DESCRIPTOR, Value::Object(descriptor));
+            }
             Err(error) => {
                 report.add_error(format!(
                     "while parsing security descriptor for '{path}', error: {error}"
@@ -445,6 +459,7 @@ fn parse_subvalues<B>(
     output: &mut Output,
     regex: &Option<Regex>,
     truncate_after: usize,
+    descriptors: &mut HashMap<u32, Record>,
     report: &mut RunReport,
 ) -> Result<(), Error>
 where
@@ -490,11 +505,19 @@ where
         if let Some(reg) = regex
             && !reg.is_match(&path)
         {
-            parse_subvalues(key_node, &path, output, regex, truncate_after, report)?;
+            parse_subvalues(
+                key_node,
+                &path,
+                output,
+                regex,
+                truncate_after,
+                descriptors,
+                report,
+            )?;
             continue;
         }
 
-        let base_record = build_value_base_record(&key_node, &path, report);
+        let base_record = build_value_base_record(&key_node, &path, descriptors, report);
         let mut wrote_row = false;
 
         match key_node.values() {
@@ -537,7 +560,15 @@ where
             output.write(&mut placeholder)?;
         }
 
-        parse_subvalues(key_node, &path, output, regex, truncate_after, report)?;
+        parse_subvalues(
+            key_node,
+            &path,
+            output,
+            regex,
+            truncate_after,
+            descriptors,
+            report,
+        )?;
     }
 
     Ok(())
@@ -729,6 +760,35 @@ mod tests {
     use crate::OutputConfiguration;
 
     use super::*;
+
+    #[test]
+    fn shared_security_descriptor_preserves_each_key_path() {
+        let hive = Hive::new(include_bytes!("../../test_data/hive/testhive").as_slice()).unwrap();
+        let parent = hive
+            .root_key_node()
+            .unwrap()
+            .subkey("subkey-test")
+            .unwrap()
+            .unwrap();
+        let mut descriptors = HashMap::new();
+        let mut report = RunReport::new();
+        let [first, second] = ["key0", "key1"].map(|name| {
+            let key = parent.subkey(name).unwrap().unwrap();
+            build_value_base_record(&key, name, &mut descriptors, &mut report)
+        });
+
+        assert_eq!(report.num_errors, 0);
+        assert_eq!(descriptors.len(), 1);
+        assert!(matches!(
+            first.get(HIVE_VALUE_SECURITY_DESCRIPTOR),
+            Some(Value::Object(_))
+        ));
+        assert_eq!(
+            first.get(HIVE_VALUE_SECURITY_DESCRIPTOR),
+            second.get(HIVE_VALUE_SECURITY_DESCRIPTOR)
+        );
+        assert_ne!(first.get(HIVE_VALUE_PATH), second.get(HIVE_VALUE_PATH));
+    }
 
     #[test]
     fn hive_values_empty_plugin_configuration_returns_typed_error_without_opening_input() {
