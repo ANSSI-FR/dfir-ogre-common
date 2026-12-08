@@ -116,6 +116,7 @@ pub struct JsonFormatter {
     timeline_writer: Option<Box<dyn Writer + Send + Sync>>,
     metadata_serialized: Option<MetadataSerialized>,
     line_buffer: String,
+    timeline_data_buffer: String,
     output_date_codec: DateOutputCodec,
     include_empty: bool,
     include_timeline: bool,
@@ -238,6 +239,7 @@ impl JsonFormatter {
             metadata_writer,
             timeline_writer,
             line_buffer: String::new(),
+            timeline_data_buffer: String::new(),
             output_date_codec,
             metadata_serialized: None,
             include_empty,
@@ -266,10 +268,22 @@ impl JsonFormatter {
 
         if self.include_timeline {
             let metadata = self.serialized_metadata(&line_builder.metadata);
-            for timeline in &data.timeline {
-                if timeline.timestamp.is_none() && !self.file_report.timeline_include_undated {
-                    continue;
-                }
+            let timelines = data.timeline.iter().filter(|timeline| {
+                timeline.timestamp.is_some() || self.file_report.timeline_include_undated
+            });
+            let serialized_data = if data.timeline.len() > 1 && timelines.clone().nth(1).is_some() {
+                self.timeline_data_buffer.clear();
+                data.data.json_serialise_with_string_override(
+                    &mut self.timeline_data_buffer,
+                    &self.output_date_codec,
+                    self.include_empty,
+                    data.data_id.as_deref().map(|id| (OUPUT_DATA_ID, id)),
+                )?;
+                Some(self.timeline_data_buffer.as_str())
+            } else {
+                None
+            };
+            for timeline in timelines {
                 self.line_buffer.clear();
                 timeline.json_serialise_with_context(
                     &mut self.line_buffer,
@@ -283,6 +297,7 @@ impl JsonFormatter {
                         data_type_override: None,
                         data_id_override: data.data_id.as_deref(),
                     },
+                    serialized_data,
                 )?;
                 self.line_buffer.push('\n');
                 self.data_writer.write(&mut self.line_buffer)?;
@@ -352,6 +367,7 @@ impl JsonFormatter {
                         },
                         data_id_override: None,
                     },
+                    None,
                 )?;
                 self.line_buffer.push('\n');
                 timeline_writer.write(&mut self.line_buffer)?;
@@ -920,7 +936,7 @@ mod tests {
             Metadata::new("host-json-timeline".into()),
             Some(timeline_builder),
             timeline_field_mapping_for_two_dates(),
-            false,
+            true,
             false,
             true,
         );
@@ -939,32 +955,42 @@ mod tests {
         )
         .unwrap();
 
-        let mut record = Record::new();
         let timestamp_a =
             crate::date_util::parse_date("2020-01-01T00:00:00Z", &DateInputCodec::Iso()).unwrap();
         let timestamp_b =
             crate::date_util::parse_date("2020-01-02T00:00:00Z", &DateInputCodec::Iso()).unwrap();
-        record.add("when_a", Value::Date(timestamp_a));
-        record.add("when_b", Value::Date(timestamp_b));
-        record.add("message", Value::String("Hello".to_owned()));
-        line_builder.build(&mut record).unwrap();
+        let mut expected = Vec::new();
+        for message in ["Hello", "Goodbye"] {
+            let mut record = Record::new();
+            record.add("when_a", Value::Date(timestamp_a));
+            record.add("when_b", Value::Date(timestamp_b));
+            record.add("message", Value::String(message.to_owned()));
+            record.add(OUPUT_DATA_ID, Value::String("artifact-id".to_owned()));
+            line_builder.build(&mut record).unwrap();
 
-        assert_eq!(line_builder.line_data.timeline.len(), 2);
-        output.write(&line_builder).unwrap();
+            assert_eq!(line_builder.line_data.timeline.len(), 2);
+            output.write(&line_builder).unwrap();
+            let data_id = line_builder.line_data.data_id.as_deref().unwrap();
+            for timeline in &line_builder.line_data.timeline {
+                assert!(timeline.metadata.is_none());
+                assert!(timeline.data.is_none());
+                expected.push((
+                    message,
+                    data_id.to_owned(),
+                    timeline.timestamp_meaning.clone(),
+                ));
+            }
+        }
         output.close().unwrap();
 
-        for timeline in &line_builder.line_data.timeline {
-            assert!(timeline.metadata.is_none());
-            assert!(timeline.data.is_none());
-        }
-
         let output_text = fs::read_to_string(&data_path).unwrap();
-        let lines: Vec<&str> = output_text.lines().collect();
-        assert_eq!(lines.len(), 2);
-        for line in lines {
+        assert_eq!(output_text.lines().count(), expected.len());
+        for (line, (message, data_id, meaning)) in output_text.lines().zip(expected) {
             let parsed: serde_json::Value = serde_json::from_str(line).unwrap();
             assert_eq!(parsed["metadata"]["computer"], "host-json-timeline");
-            assert_eq!(parsed["data"]["message"], "Hello");
+            assert_eq!(parsed["data"]["message"], message);
+            assert_eq!(parsed["data"][OUPUT_DATA_ID], data_id);
+            assert_eq!(parsed["timestamp_meaning"], meaning);
         }
 
         remove_dir_if_exists(Path::new(output_folder));

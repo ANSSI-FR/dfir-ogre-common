@@ -83,6 +83,7 @@ impl TimeLine {
                 data_type_override: None,
                 data_id_override: None,
             },
+            None,
         )
     }
 
@@ -92,6 +93,7 @@ impl TimeLine {
         date_codec: &DateOutputCodec,
         include_empty: bool,
         context: TimelineSerializationContext<'_>,
+        serialized_data: Option<&str>,
     ) -> Result<(), Error> {
         let start_len = buffer.len();
         let result = (|| {
@@ -122,7 +124,9 @@ impl TimeLine {
                 buffer.push_str(context.metadata.unwrap().0.as_str());
             });
             object.optional_string_field("data_id", self.data_id.as_deref());
-            if let Some(data) = context.data {
+            if let Some(serialized_data) = serialized_data {
+                object.field_raw("data", |buffer| buffer.push_str(serialized_data));
+            } else if let Some(data) = context.data {
                 object.try_field_raw("data", |buffer| {
                     data.json_serialise_with_string_override(
                         buffer,
@@ -1536,6 +1540,7 @@ mod tests {
                 metadata_id: Some("formatter-md-id"),
                 ..TimelineSerializationContext::default()
             },
+            None,
         )
         .unwrap();
 
@@ -1557,6 +1562,7 @@ mod tests {
                 computer_override: Some("metadata\"host\n"),
                 ..TimelineSerializationContext::default()
             },
+            None,
         )
         .unwrap();
 
@@ -1579,6 +1585,7 @@ mod tests {
                 data_type_override: Some("metadata-events"),
                 ..TimelineSerializationContext::default()
             },
+            None,
         )
         .unwrap();
 
@@ -1606,6 +1613,7 @@ mod tests {
                 data_id_override: Some("generated-id"),
                 ..TimelineSerializationContext::default()
             },
+            None,
         )
         .unwrap();
 
