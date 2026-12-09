@@ -1097,11 +1097,11 @@ class RegKey:
     path: str
     name: str
 
-    def sub_keys(self) -> List["RegKey"]:
-        """Gets every sub keys of this registry key
+    def sub_keys(self) -> tuple[list["RegKey"], list[str]]:
+        """Gets the readable children of this key.
 
         Returns:
-            A list of RegKey instances
+            The child keys and diagnostics for skipped children.
         """
         ...
 
@@ -1185,14 +1185,14 @@ class Registry:
         """
         ...
 
-    def glob_keys(self, path: str) -> List["RegKey"]:
+    def glob_keys(self, path: str) -> tuple[list["RegKey"], list[str]]:
         """Searches for registry keys matching a pattern.
 
         Args:
             path: The path pattern to search for.
 
         Returns:
-            A list of RegKey instances matching the pattern.
+            Readable matching keys and diagnostics for skipped keys or branches.
         """
         ...
 
@@ -1374,6 +1374,7 @@ class RunReport:
 
     def __init__(self) -> None: ...
     def add_error(self, error: str) -> None: ...
+    def add_errors(self, errors: list[str]) -> None: ...
     def add_output_report(self, output_report: OutputReport) -> None:
         """Add output results to the report.
 

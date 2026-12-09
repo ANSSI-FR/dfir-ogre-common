@@ -279,6 +279,13 @@ impl RunReport {
         self.num_errors += 1;
     }
 
+    /// Records each diagnostic and increments the error counter.
+    pub fn add_errors(&mut self, errors: Vec<String>) {
+        for error in errors {
+            self.add_error(error);
+        }
+    }
+
     /// Adds an `OutputReport` to the collection, propagating any errors it contains.
     pub fn add_output_report(&mut self, output_result: OutputReport) {
         if output_result.last_error.is_some() {

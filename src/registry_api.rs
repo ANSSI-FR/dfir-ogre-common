@@ -23,6 +23,8 @@ use zerocopy::SplitByteSlice;
 const MAX_DWORD_SCALAR_SIZE: u32 = 8;
 const MAX_CACHED_DESCRIPTORS: usize = 64;
 
+type KeyMatches = (Vec<RegKey>, Vec<String>);
+
 #[pyclass]
 /// Represents a registry hive loaded from a file.
 ///
@@ -79,28 +81,36 @@ impl Registry {
     /// Search for registry keys that match `path`.
     ///
     /// The function normalises `path`, checks it is under the configured `root_name`,
-    /// walks the hive with a `KeySearcher`, and returns matching `RegKey` objects.
-    pub fn glob_keys(&self, path: &str) -> Result<Vec<RegKey>, Error> {
+    /// walks the hive with a `KeySearcher`, and returns readable matches and diagnostics.
+    pub fn glob_keys(&self, path: &str) -> Result<KeyMatches, Error> {
         let path = normalize_path(path);
         let hive: Hive<&[u8]> = self.hive()?;
 
         if !path.starts_with(&self.root_name) {
-            return Ok(vec![]);
+            return Ok((Vec::new(), Vec::new()));
         }
         let path = &path[self.root_name.len()..];
         let key_node = hive.root_key_node()?;
 
         let searcher = KeySearcher::new(path)?;
-        let mut hive_keys = vec![];
+        let mut keys = Vec::new();
+        let mut errors = Vec::new();
         parse_sub_keys(
             &self.hive_data,
             key_node,
-            self.root_name.clone(),
-            &mut hive_keys,
+            &self.root_name,
+            &mut keys,
             searcher,
+            &mut |path, error| {
+                errors.push(format!(
+                    "{}: could not read registry keys at '{path}': {error}",
+                    self.hive_data.input_file
+                ));
+                Ok(())
+            },
         )?;
 
-        Ok(hive_keys)
+        Ok((keys, errors))
     }
 }
 
@@ -236,25 +246,33 @@ impl RegKey {
         self.security_descriptor.as_ref().clone()
     }
 
-    /// Gets every sub keys of this registry key
-    pub fn sub_keys(&self) -> Result<Vec<RegKey>, Error> {
+    /// Gets the readable children of this key and diagnostics for skipped children.
+    pub fn sub_keys(&self) -> Result<KeyMatches, Error> {
         let hive = self.hive.hive()?;
         let node: KeyNode<'_, &[u8]> = KeyNode {
             hive: &hive,
             item_range: self.key_range.clone(),
         };
-        let mut result = vec![];
-        let subkeys = node.subkeys();
-        if let Some(sub_keys) = subkeys {
-            for key_node in sub_keys? {
-                let key_node = key_node?;
-
-                let reg_key = RegKey::from(self.hive.clone(), &key_node, &self.path)?;
-                result.push(reg_key);
+        let mut keys = Vec::new();
+        let mut errors = Vec::new();
+        if let Some(subkeys) = node.subkeys() {
+            for (index, child) in subkeys?.enumerate() {
+                let key = child
+                    .map_err(Error::from)
+                    .and_then(|node| RegKey::from(self.hive.clone(), &node, &self.path));
+                match key {
+                    Ok(key) => keys.push(key),
+                    Err(error) => errors.push(format!(
+                        "{}: could not read child {} of '{}': {error}",
+                        self.hive.input_file,
+                        index + 1,
+                        self.path
+                    )),
+                }
             }
         }
 
-        Ok(result)
+        Ok((keys, errors))
     }
 
     /// Gets a specific subkey by name
@@ -292,9 +310,10 @@ impl RegKey {
         parse_sub_keys(
             &self.hive,
             node,
-            self.path.clone(),
+            &self.path,
             &mut hive_keys,
             searcher,
+            &mut |_, error| Err(error),
         )?;
 
         Ok(hive_keys)
@@ -639,9 +658,10 @@ fn normalize_path(path: &str) -> String {
 fn parse_sub_keys<B>(
     hive_data: &Arc<HiveData>,
     key_node: KeyNode<B>,
-    path: String,
+    path: &str,
     key_output: &mut Vec<RegKey>,
     searcher: KeySearcher,
+    handle_error: &mut impl FnMut(&str, Error) -> Result<(), Error>,
 ) -> Result<(), Error>
 where
     B: SplitByteSlice,
@@ -649,25 +669,42 @@ where
     if let Some(subkeys) = key_node.subkeys() {
         let subkeys = subkeys?;
 
-        for key_node in subkeys {
+        for child in subkeys {
+            let key_node = match child {
+                Ok(key_node) => key_node,
+                Err(error) => {
+                    handle_error(path, error.into())?;
+                    continue;
+                }
+            };
+            let key_name = match key_node.name() {
+                Ok(name) => name.to_string_lossy(),
+                Err(error) => {
+                    handle_error(path, error.into())?;
+                    continue;
+                }
+            };
             let mut searcher = searcher.clone();
-            let key_node = key_node?;
-
-            let key_name = key_node.name()?.to_string_lossy();
-
             match searcher.match_key(&key_name) {
                 MatchStatus::InProgress => {
-                    let path = format!("{path}\\{key_name}");
-                    parse_sub_keys(hive_data, key_node, path, key_output, searcher)?;
+                    let child_path = format!("{path}\\{key_name}");
+                    if let Err(error) = parse_sub_keys(
+                        hive_data,
+                        key_node,
+                        &child_path,
+                        key_output,
+                        searcher,
+                        handle_error,
+                    ) {
+                        handle_error(&child_path, error)?;
+                    }
                 }
                 MatchStatus::False => {}
-                MatchStatus::True => {
-                    let key = RegKey::from(hive_data.clone(), &key_node, &path)?;
-                    key_output.push(key)
-                }
+                MatchStatus::True => match RegKey::from(hive_data.clone(), &key_node, path) {
+                    Ok(key) => key_output.push(key),
+                    Err(error) => handle_error(&format!("{path}\\{key_name}"), error)?,
+                },
             }
-
-            //parse_sub_keys(hive_data, key_node, &path, key_output, searcher)?;
         }
     }
 
@@ -888,7 +925,9 @@ mod tests {
     #[test]
     fn parent_and_child_share_the_decoded_security_descriptor() {
         let registry = Registry::load_registry("test_data/hive/testhive", "").unwrap();
-        let parent = registry.glob_keys(r"\subpath-test").unwrap().pop().unwrap();
+        let (mut parents, errors) = registry.glob_keys(r"\subpath-test").unwrap();
+        assert!(errors.is_empty());
+        let parent = parents.pop().unwrap();
         let child = parent.sub_key("no-subkeys").unwrap().unwrap();
         assert!(Arc::ptr_eq(
             &parent.security_descriptor,
@@ -914,7 +953,9 @@ mod tests {
     fn descriptor_read_errors_are_isolated_per_hive() {
         let path = "test_data/hive/testhive";
         let good = Registry::load_registry(path, "").unwrap();
-        assert_eq!(good.glob_keys(r"\subpath-test").unwrap().len(), 1);
+        let (keys, errors) = good.glob_keys(r"\subpath-test").unwrap();
+        assert_eq!(keys.len(), 1);
+        assert!(errors.is_empty());
 
         let mut bad = Registry::load_registry(path, "").unwrap();
         let hive = bad.hive().unwrap();
@@ -931,10 +972,33 @@ mod tests {
         bytes[cell..cell + 4].copy_from_slice(&7_i32.to_le_bytes());
 
         for _ in 0..2 {
-            assert!(matches!(
-                bad.glob_keys(r"\subpath-test"),
-                Err(Error::NtHive(NtHiveError::InvalidSizeFieldAlignment { .. }))
-            ));
+            let (keys, errors) = bad.glob_keys(r"\subpath-test").unwrap();
+            assert!(keys.is_empty());
+            assert_eq!(errors.len(), 1);
+            assert!(errors[0].contains("subpath-test"));
+        }
+    }
+
+    #[test]
+    fn registry_traversals_keep_siblings_of_an_unreadable_key() {
+        let mut registry = Registry::load_registry("test_data/hive/testhive", "").unwrap();
+        let data = &mut Arc::get_mut(&mut registry.hive_data).unwrap().hive_data;
+        // The middle child's cell header in the test hive.
+        let cell = 0x262e8;
+        assert_eq!(&data[cell + 4..cell + 6], b"nk");
+        data[cell..cell + 4].fill(0);
+
+        let (parents, errors) = registry.glob_keys(r"\subpath-test").unwrap();
+        assert!(errors.is_empty());
+        let expected = ["no-subkeys", "with-two-levels-of-subkeys"];
+        for (keys, errors) in [
+            parents[0].sub_keys().unwrap(),
+            registry.glob_keys(r"\subpath-test\*").unwrap(),
+        ] {
+            let names: Vec<_> = keys.iter().map(|key| key.name.as_str()).collect();
+            assert_eq!(names, expected);
+            assert_eq!(errors.len(), 1);
+            assert!(errors[0].contains("subpath-test"));
         }
     }
 
@@ -942,15 +1006,18 @@ mod tests {
     fn registry_search() {
         let registry = Registry::load_registry("test_data/hive/testhive", "\\test\\data").unwrap();
 
-        let results = registry.glob_keys("\\test\\data").unwrap();
+        let (results, errors) = registry.glob_keys("\\test\\data").unwrap();
+        assert!(errors.is_empty());
         assert_eq!(0, results.len());
 
-        let results = registry.glob_keys("\\test\\data\\*").unwrap();
+        let (results, errors) = registry.glob_keys("\\test\\data\\*").unwrap();
+        assert!(errors.is_empty());
         assert_eq!(5, results.len());
         assert_eq!("big-data-test", results[0].name);
         assert_eq!("subpath-test", results[4].name);
 
-        let results = registry.glob_keys("\\test\\data\\*\\").unwrap();
+        let (results, errors) = registry.glob_keys("\\test\\data\\*\\").unwrap();
+        assert!(errors.is_empty());
         assert_eq!(5, results.len());
         assert_eq!("big-data-test", results[0].name);
         assert_eq!("subpath-test", results[4].name);
@@ -987,11 +1054,13 @@ mod tests {
                 .len()
         );
 
-        let results = registry.glob_keys("\\test\\data\\*path*").unwrap();
+        let (results, errors) = registry.glob_keys("\\test\\data\\*path*").unwrap();
+        assert!(errors.is_empty());
         assert_eq!(1, results.len());
         assert_eq!("subpath-test", results[0].name);
 
-        let results = registry.glob_keys("\\test\\data\\*path*\\*").unwrap();
+        let (results, errors) = registry.glob_keys("\\test\\data\\*path*\\*").unwrap();
+        assert!(errors.is_empty());
         assert_eq!(3, results.len());
         assert_eq!("no-subkeys", results[0].name);
         assert_eq!("with-single-level-subkey", results[1].name);
@@ -1002,22 +1071,26 @@ mod tests {
     fn key_subkeys() {
         let registry = Registry::load_registry("test_data/hive/testhive", "\\test\\data").unwrap();
 
-        let results = registry.glob_keys("\\test\\data").unwrap();
+        let (results, errors) = registry.glob_keys("\\test\\data").unwrap();
+        assert!(errors.is_empty());
         assert_eq!(0, results.len());
 
-        let results = registry.glob_keys("\\test\\data\\*path*").unwrap();
+        let (results, errors) = registry.glob_keys("\\test\\data\\*path*").unwrap();
+        assert!(errors.is_empty());
         assert_eq!(1, results.len());
         let key = &results[0];
         assert_eq!("subpath-test", &key.name);
 
-        let results = key.sub_keys().unwrap();
+        let (results, errors) = key.sub_keys().unwrap();
+        assert!(errors.is_empty());
         assert_eq!(3, results.len());
         assert_eq!("no-subkeys", results[0].name);
         assert_eq!("with-single-level-subkey", results[1].name);
         assert_eq!("with-two-levels-of-subkeys", results[2].name);
 
         let two_levels = &results[2];
-        let results = two_levels.sub_keys().unwrap();
+        let (results, errors) = two_levels.sub_keys().unwrap();
+        assert!(errors.is_empty());
         assert_eq!(1, results.len());
 
         let one_more = &results[0];
@@ -1026,14 +1099,16 @@ mod tests {
             one_more.path
         );
 
-        let results = one_more.sub_keys().unwrap();
+        let (results, errors) = one_more.sub_keys().unwrap();
+        assert!(errors.is_empty());
         assert_eq!(1, results.len());
         let last_one = &results[0];
         assert_eq!(
             "test\\data\\subpath-test\\with-two-levels-of-subkeys\\subkey1\\subkey2",
             last_one.path
         );
-        let results = last_one.sub_keys().unwrap();
+        let (results, errors) = last_one.sub_keys().unwrap();
+        assert!(errors.is_empty());
         assert_eq!(0, results.len());
     }
 
@@ -1041,10 +1116,12 @@ mod tests {
     fn key_subkey() {
         let registry = Registry::load_registry("test_data/hive/testhive", "\\test\\data").unwrap();
 
-        let results = registry.glob_keys("\\test\\data").unwrap();
+        let (results, errors) = registry.glob_keys("\\test\\data").unwrap();
+        assert!(errors.is_empty());
         assert_eq!(0, results.len());
 
-        let results = registry.glob_keys("\\test\\data\\*path*").unwrap();
+        let (results, errors) = registry.glob_keys("\\test\\data\\*path*").unwrap();
+        assert!(errors.is_empty());
         assert_eq!(1, results.len());
         let key = &results[0];
         assert_eq!("subpath-test", &key.name);
@@ -1072,10 +1149,12 @@ mod tests {
     fn sub_path_glob() {
         let registry = Registry::load_registry("test_data/hive/testhive", "\\test\\data").unwrap();
 
-        let results = registry.glob_keys("\\test\\data").unwrap();
+        let (results, errors) = registry.glob_keys("\\test\\data").unwrap();
+        assert!(errors.is_empty());
         assert_eq!(0, results.len());
 
-        let results = registry.glob_keys("\\test\\data\\*path*").unwrap();
+        let (results, errors) = registry.glob_keys("\\test\\data\\*path*").unwrap();
+        assert!(errors.is_empty());
         assert_eq!(1, results.len());
         let key = &results[0];
         assert_eq!("subpath-test", &key.name);
@@ -1105,7 +1184,8 @@ mod tests {
     fn value_data() {
         let registry = Registry::load_registry("test_data/hive/testhive", "").unwrap();
 
-        let mut results = registry.glob_keys("\\data-test").unwrap();
+        let (mut results, errors) = registry.glob_keys("\\data-test").unwrap();
+        assert!(errors.is_empty());
         assert_eq!(1, results.len());
         let key = results.pop().unwrap();
         assert!(key.value("not_exist").is_none());
@@ -1173,11 +1253,11 @@ mod tests {
             let fixture = Path::new(".tmp").join(format!("registry_oversized_dword_{suffix}.hive"));
             let raw_data = crate::test_utils::write_oversized_dword_fixture(&fixture, data_type);
             let registry = Registry::load_registry(fixture.to_str().unwrap(), "").unwrap();
-            let key = registry
+            let (mut keys, errors) = registry
                 .glob_keys(r"\SAM\Domains\Account\Users\000001F4")
-                .unwrap()
-                .pop()
                 .unwrap();
+            assert!(errors.is_empty());
+            let key = keys.pop().unwrap();
             let value = key.value("F").unwrap();
 
             assert_eq!(value.data_type.to_string(), expected_type);
